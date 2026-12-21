@@ -1,0 +1,63 @@
+{
+  "name": "volna",
+  "productName": "Волна",
+  "version": "1.0.0",
+  "description": "Локальный музыкальный плеер для Windows в духе Яндекс Музыки",
+  "private": true,
+  "type": "module",
+  "main": "out/main/index.cjs",
+  "author": "aurstovich",
+  "license": "MIT",
+  "homepage": "https://github.com/aurstovich/volna#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aurstovich/volna.git"
+  },
+  "bugs": {
+    "url": "https://github.com/aurstovich/volna/issues"
+  },
+  "keywords": [
+    "music-player",
+    "electron",
+    "react",
+    "typescript",
+    "windows",
+    "local-first",
+    "offline"
+  ],
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:main": "node scripts/build-main.mjs",
+    "build:renderer": "vite build",
+    "build": "pnpm build:main && pnpm build:renderer",
+    "start": "pnpm build && electron .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node tests/e2e.mjs",
+    "dist": "pnpm build && electron-builder --win nsis --x64"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "music-metadata": "^13.6.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}

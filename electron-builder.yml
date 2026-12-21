@@ -1,0 +1,35 @@
+appId: ru.volna.player
+productName: Волна
+copyright: Copyright © 2026 Volna
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**/*
+  - build/icon.ico
+  - build/icon.png
+  - package.json
+  - '!node_modules/**/*'
+asar: true
+compression: normal
+publish: null
+win:
+  icon: build/icon.ico
+  executableName: Volna
+  artifactName: Volna-Setup-${version}.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Волна
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
