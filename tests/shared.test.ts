@@ -327,7 +327,7 @@ describe('formatting helpers', () => {
     expect(formatDurationLong(198.6 * 60)).toBe('3 ч 19 мин');
     expect(formatDurationLong(300)).toBe('5 мин');
     expect(initialsFromTitle('Злачное Место')).toBe('ЗМ');
-    expect(initialsFromTitle('SAMURAI')).toBe('SA');
+    expect(initialsFromTitle('SUNRISE')).toBe('SU');
     expect(initialsFromTitle('')).toBe('♪');
   });
 });
