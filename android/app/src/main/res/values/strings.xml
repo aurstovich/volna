@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Волна</string>
+    <string name="title_activity_main">Волна</string>
+    <string name="package_name">ru.volna.player</string>
+    <string name="custom_url_scheme">ru.volna.player</string>
+    <string name="playback_channel_name">Воспроизведение</string>
+</resources>

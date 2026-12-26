@@ -1,6 +1,9 @@
 node_modules/
 out/
 release/
+dist-mobile/
+android/keystore.properties
+android/*.keystore
 Music/
 *.log
 *.tmp

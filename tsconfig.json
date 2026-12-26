@@ -17,7 +17,7 @@
     "types": ["node", "vite/client"],
     "paths": {
       "@shared/*": ["./src/shared/*"],
-      "@renderer/*": ["./src/renderer/*"]
+      "@renderer/*": ["./src/renderer/src/*"]
     }
   },
   "include": ["src", "tests", "vite.config.ts", "vitest.config.ts"]

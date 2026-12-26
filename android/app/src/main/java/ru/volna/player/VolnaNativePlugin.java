@@ -1,0 +1,566 @@
+package ru.volna.player;
+
+import android.Manifest;
+import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.util.Log;
+import androidx.core.content.ContextCompat;
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.Player;
+import androidx.media3.session.MediaController;
+import androidx.media3.session.SessionToken;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import com.google.common.util.concurrent.ListenableFuture;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+@CapacitorPlugin(
+    name = "VolnaNative",
+    permissions = {
+        @Permission(alias = "audio", strings = { Manifest.permission.READ_MEDIA_AUDIO }),
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+    }
+)
+public class VolnaNativePlugin extends Plugin {
+
+    private static final String TAG = "VolnaNative";
+    private static final String PREFS_NAME = "volna_state";
+    private static final String KEY_STATE = "state_json";
+
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private MediaController controller;
+    private ListenableFuture<MediaController> controllerFuture;
+
+    private final Player.Listener playerListener = new Player.Listener() {
+        @Override
+        public void onIsPlayingChanged(boolean isPlaying) {
+            emitPlaybackState();
+        }
+
+        @Override
+        public void onPlaybackStateChanged(int playbackState) {
+            emitPlaybackState();
+        }
+
+        @Override
+        public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+            emitPlaybackState();
+        }
+
+        @Override
+        public void onMediaItemTransition(MediaItem mediaItem, int reason) {
+            emitPlaybackState();
+        }
+
+        @Override
+        public void onRepeatModeChanged(int repeatMode) {
+            emitPlaybackState();
+        }
+    };
+
+    private interface ControllerAction {
+        void run(MediaController controller) throws Exception;
+    }
+
+    @Override
+    public void load() {
+        super.load();
+        initController();
+    }
+
+    private void initController() {
+        Context context = getContext();
+        if (context == null) return;
+        try {
+            SessionToken token = new SessionToken(context, new ComponentName(context, PlaybackService.class));
+            controllerFuture = new MediaController.Builder(context, token).buildAsync();
+            controllerFuture.addListener(() -> {
+                try {
+                    MediaController c = controllerFuture.get();
+                    controller = c;
+                    c.addListener(playerListener);
+                } catch (Exception e) {
+                    Log.e(TAG, "MediaController connection failed", e);
+                }
+            }, ContextCompat.getMainExecutor(context));
+        } catch (Exception e) {
+            Log.e(TAG, "Cannot create MediaController", e);
+        }
+    }
+
+    private void withController(PluginCall call, ControllerAction action) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("no_context");
+            return;
+        }
+        ContextCompat.getMainExecutor(context).execute(() -> {
+            if (controller != null) {
+                try {
+                    action.run(controller);
+                } catch (Exception e) {
+                    call.reject("playback_error", e);
+                }
+                return;
+            }
+            if (controllerFuture == null) initController();
+            if (controllerFuture == null) {
+                call.reject("playback_unavailable");
+                return;
+            }
+            controllerFuture.addListener(() -> {
+                try {
+                    if (controller == null) {
+                        controller = controllerFuture.get();
+                        controller.addListener(playerListener);
+                    }
+                    ContextCompat.getMainExecutor(context).execute(() -> {
+                        try {
+                            action.run(controller);
+                        } catch (Exception e) {
+                            call.reject("playback_error", e);
+                        }
+                    });
+                } catch (Exception e) {
+                    call.reject("playback_unavailable", e);
+                }
+            }, ContextCompat.getMainExecutor(context));
+        });
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        MediaController c = controller;
+        controller = null;
+        if (c != null) {
+            try {
+                c.removeListener(playerListener);
+            } catch (Exception ignored) {
+            }
+        }
+        if (controllerFuture != null) {
+            try {
+                MediaController.releaseFuture(controllerFuture);
+            } catch (Exception ignored) {
+            }
+            controllerFuture = null;
+        }
+        ioExecutor.shutdown();
+        super.handleOnDestroy();
+    }
+
+    // ---------------------------------------------------------------------
+    // Permissions
+    // ---------------------------------------------------------------------
+
+    private void resolveGranted(PluginCall call, boolean granted) {
+        JSObject result = new JSObject();
+        result.put("granted", granted);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void hasAudioPermission(PluginCall call) {
+        resolveGranted(call, getPermissionState("audio") == PermissionState.GRANTED);
+    }
+
+    @PluginMethod
+    public void requestAudioPermission(PluginCall call) {
+        if (getPermissionState("audio") == PermissionState.GRANTED) {
+            resolveGranted(call, true);
+            return;
+        }
+        requestPermissionForAlias("audio", call, "audioPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void audioPermissionCallback(PluginCall call) {
+        resolveGranted(call, getPermissionState("audio") == PermissionState.GRANTED);
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        if (getPermissionState("notifications") == PermissionState.GRANTED) {
+            resolveGranted(call, true);
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "notificationPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void notificationPermissionCallback(PluginCall call) {
+        resolveGranted(call, getPermissionState("notifications") == PermissionState.GRANTED);
+    }
+
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("no_context");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.fromParts("package", context.getPackageName(), null));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("settings_failed", e);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Library scan (MediaStore)
+    // ---------------------------------------------------------------------
+
+    @PluginMethod
+    public void scanLibrary(PluginCall call) {
+        if (getPermissionState("audio") != PermissionState.GRANTED) {
+            call.reject("permission_denied");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                JSArray rows = queryAudioRows();
+                JSObject result = new JSObject();
+                result.put("tracks", rows);
+                call.resolve(result);
+            } catch (Exception e) {
+                Log.e(TAG, "scanLibrary failed", e);
+                call.reject("scan_failed", e);
+            }
+        });
+    }
+
+    private boolean isExcludedFolder(String relativePath) {
+        if (relativePath == null) return false;
+        String path = relativePath.toLowerCase(Locale.ROOT);
+        return (
+            path.contains("whatsapp audio") ||
+            path.contains("/recordings/") ||
+            path.startsWith("recordings/") ||
+            path.startsWith("ringtones/") ||
+            path.startsWith("notifications/") ||
+            path.startsWith("alarms/")
+        );
+    }
+
+    private JSArray queryAudioRows() {
+        Context context = getContext();
+        ContentResolver resolver = context.getContentResolver();
+        Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+        String[] projection = {
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.TRACK,
+            MediaStore.Audio.Media.YEAR,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.RELATIVE_PATH
+        };
+        String selection = "is_music != 0 AND " + MediaStore.Audio.Media.DURATION + " >= ?";
+        String[] selectionArgs = { "30000" };
+        String sortOrder = MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC";
+
+        JSArray rows = new JSArray();
+        try (
+            Cursor cursor = resolver.query(collection, projection, selection, selectionArgs, sortOrder)
+        ) {
+            if (cursor == null) return rows;
+            int idxId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID);
+            int idxTitle = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE);
+            int idxArtist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST);
+            int idxAlbum = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM);
+            int idxDuration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION);
+            int idxTrack = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK);
+            int idxYear = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR);
+            int idxAdded = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED);
+            int idxModified = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED);
+            int idxSize = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE);
+            int idxName = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME);
+            int idxPath = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.RELATIVE_PATH);
+
+            while (cursor.moveToNext()) {
+                String relativePath = cursor.isNull(idxPath) ? "" : cursor.getString(idxPath);
+                if (isExcludedFolder(relativePath)) continue;
+
+                long id = cursor.getLong(idxId);
+                long durationMs = cursor.getLong(idxDuration);
+                if (durationMs < 30000) continue;
+
+                Uri contentUri = ContentUris.withAppendedId(collection, id);
+                JSObject row = new JSObject();
+                row.put("mediaId", id);
+                row.put("uri", contentUri.toString());
+                row.put("displayName", cursor.isNull(idxName) ? "" : cursor.getString(idxName));
+                row.put("title", cursor.isNull(idxTitle) ? "" : cursor.getString(idxTitle));
+                row.put("artist", cursor.isNull(idxArtist) ? "" : cursor.getString(idxArtist));
+                row.put("album", cursor.isNull(idxAlbum) ? "" : cursor.getString(idxAlbum));
+                row.put("durationMs", durationMs);
+                row.put("trackNo", cursor.isNull(idxTrack) ? 0 : cursor.getInt(idxTrack));
+                row.put("year", cursor.isNull(idxYear) ? 0 : cursor.getInt(idxYear));
+                row.put("dateAdded", cursor.isNull(idxAdded) ? 0 : cursor.getLong(idxAdded));
+                row.put("dateModified", cursor.isNull(idxModified) ? 0 : cursor.getLong(idxModified));
+                row.put("size", cursor.isNull(idxSize) ? 0 : cursor.getLong(idxSize));
+                rows.put(row);
+            }
+        }
+        return rows;
+    }
+
+    // ---------------------------------------------------------------------
+    // Persisted user state (likes + queue)
+    // ---------------------------------------------------------------------
+
+    private SharedPreferences prefs() {
+        return getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    @PluginMethod
+    public void loadState(PluginCall call) {
+        String json = prefs().getString(KEY_STATE, "");
+        JSObject result = new JSObject();
+        result.put("json", json == null ? "" : json);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void saveState(PluginCall call) {
+        String json = call.getString("json", "");
+        prefs().edit().putString(KEY_STATE, json == null ? "" : json).apply();
+        call.resolve();
+    }
+
+    // ---------------------------------------------------------------------
+    // Playback via MediaController -> PlaybackService
+    // ---------------------------------------------------------------------
+
+    private static int parseRepeat(String repeat) {
+        if ("one".equals(repeat)) return Player.REPEAT_MODE_ONE;
+        if ("all".equals(repeat)) return Player.REPEAT_MODE_ALL;
+        return Player.REPEAT_MODE_OFF;
+    }
+
+    private static String repeatToString(int repeatMode) {
+        if (repeatMode == Player.REPEAT_MODE_ONE) return "one";
+        if (repeatMode == Player.REPEAT_MODE_ALL) return "all";
+        return "off";
+    }
+
+    private static List<MediaItem> buildMediaItems(JSONArray arr) throws Exception {
+        List<MediaItem> items = new ArrayList<>();
+        if (arr == null) return items;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String id = o.optString("id", "");
+            String uri = o.optString("uri", "");
+            if (id.isEmpty() || uri.isEmpty()) continue;
+            MediaMetadata metadata = new MediaMetadata.Builder()
+                .setTitle(o.optString("title", ""))
+                .setArtist(o.optString("artist", ""))
+                .setAlbumTitle(o.optString("album", ""))
+                .build();
+            items.add(
+                new MediaItem.Builder().setMediaId(id).setUri(uri).setMediaMetadata(metadata).build()
+            );
+        }
+        return items;
+    }
+
+    private JSObject buildState(MediaController c) {
+        JSObject state = new JSObject();
+        int count = c.getMediaItemCount();
+        JSArray ids = new JSArray();
+        for (int i = 0; i < count; i++) {
+            MediaItem item = c.getMediaItemAt(i);
+            ids.put(item.mediaId == null ? "" : item.mediaId);
+        }
+        int index = count > 0 ? c.getCurrentMediaItemIndex() : -1;
+        String currentId = "";
+        if (count > 0 && index >= 0 && index < count) {
+            String mediaId = c.getMediaItemAt(index).mediaId;
+            currentId = mediaId == null ? "" : mediaId;
+        }
+        long duration = c.getDuration();
+        if (duration == C.TIME_UNSET || duration < 0) duration = 0;
+        long position = c.getCurrentPosition();
+        if (position < 0) position = 0;
+
+        int playbackState = c.getPlaybackState();
+        boolean active = c.getPlayWhenReady() && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED;
+        state.put("ids", ids);
+        state.put("index", index);
+        state.put("currentId", currentId);
+        state.put("isPlaying", active);
+        state.put("positionMs", position);
+        state.put("durationMs", duration);
+        state.put("repeat", repeatToString(c.getRepeatMode()));
+        state.put("ended", playbackState == Player.STATE_ENDED);
+        return state;
+    }
+
+    private void emitPlaybackState() {
+        MediaController c = controller;
+        if (c == null) return;
+        try {
+            notifyListeners("playbackState", buildState(c), true);
+        } catch (Exception e) {
+            Log.w(TAG, "notifyListeners failed", e);
+        }
+    }
+
+    private static int intArg(PluginCall call, String name, int defaultValue) {
+        Integer value = call.getInt(name, defaultValue);
+        return value == null ? defaultValue : value;
+    }
+
+    private static long longArg(PluginCall call, String name, long defaultValue) {
+        Long value = call.getLong(name, defaultValue);
+        return value == null ? defaultValue : value;
+    }
+
+    @PluginMethod
+    public void setQueue(PluginCall call) {
+        JSArray arr = call.getArray("items");
+        int index = intArg(call, "index", 0);
+        boolean autoplay = Boolean.TRUE.equals(call.getBoolean("autoplay", false));
+        String repeat = call.getString("repeat", "off");
+        long positionMs = longArg(call, "positionMs", 0L);
+
+        withController(call, c -> {
+            c.setRepeatMode(parseRepeat(repeat));
+            List<MediaItem> items = buildMediaItems(arr);
+            if (items.isEmpty()) {
+                c.stop();
+                c.clearMediaItems();
+            } else {
+                int safeIndex = Math.max(0, Math.min(index, items.size() - 1));
+                c.setMediaItems(items, safeIndex, Math.max(0L, positionMs));
+                c.prepare();
+                if (autoplay) c.play();
+                else c.pause();
+            }
+            call.resolve(buildState(c));
+        });
+    }
+
+    @PluginMethod
+    public void clearQueue(PluginCall call) {
+        withController(call, c -> {
+            c.stop();
+            c.clearMediaItems();
+            call.resolve(buildState(c));
+        });
+    }
+
+    @PluginMethod
+    public void play(PluginCall call) {
+        withController(call, c -> {
+            if (c.getMediaItemCount() == 0) {
+                call.resolve(buildState(c));
+                return;
+            }
+            if (c.getPlaybackState() == Player.STATE_ENDED) {
+                c.seekTo(c.getCurrentMediaItemIndex(), 0);
+            }
+            c.play();
+            call.resolve(buildState(c));
+        });
+    }
+
+    @PluginMethod
+    public void pause(PluginCall call) {
+        withController(call, c -> {
+            c.pause();
+            call.resolve(buildState(c));
+        });
+    }
+
+    @PluginMethod
+    public void playIndex(PluginCall call) {
+        int index = intArg(call, "index", 0);
+        withController(call, c -> {
+            int count = c.getMediaItemCount();
+            if (count > 0 && index >= 0 && index < count) {
+                c.seekTo(index, 0);
+                c.play();
+            }
+            call.resolve(buildState(c));
+        });
+    }
+
+    @PluginMethod
+    public void seekTo(PluginCall call) {
+        long positionMs = longArg(call, "positionMs", 0L);
+        withController(call, c -> {
+            c.seekTo(Math.max(0L, positionMs));
+            call.resolve(buildState(c));
+        });
+    }
+
+    @PluginMethod
+    public void setRepeat(PluginCall call) {
+        String repeat = call.getString("repeat", "off");
+        withController(call, c -> {
+            c.setRepeatMode(parseRepeat(repeat));
+            call.resolve(buildState(c));
+        });
+    }
+
+    @PluginMethod
+    public void getPlaybackState(PluginCall call) {
+        withController(call, c -> call.resolve(buildState(c)));
+    }
+
+    /** Lightweight snapshot for frequent position polling from the UI. */
+    @PluginMethod
+    public void getPosition(PluginCall call) {
+        withController(call, c -> {
+            JSObject state = new JSObject();
+            int count = c.getMediaItemCount();
+            int index = count > 0 ? c.getCurrentMediaItemIndex() : -1;
+            long duration = c.getDuration();
+            if (duration == C.TIME_UNSET || duration < 0) duration = 0;
+            long position = c.getCurrentPosition();
+            if (position < 0) position = 0;
+            int playbackState = c.getPlaybackState();
+            boolean active = c.getPlayWhenReady() && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED;
+            state.put("index", index);
+            state.put("isPlaying", active);
+            state.put("positionMs", position);
+            state.put("durationMs", duration);
+            state.put("ended", playbackState == Player.STATE_ENDED);
+            call.resolve(state);
+        });
+    }
+}

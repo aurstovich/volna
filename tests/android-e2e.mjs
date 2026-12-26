@@ -1,0 +1,362 @@
+/**
+ * End-to-end test on a real Android device via adb + WebView DevTools (CDP).
+ * Requires: a debug build installed, USB debugging enabled, ANDROID_SERIAL
+ * (or a single connected device), and adb in PATH.
+ *
+ * Usage: pnpm android:sync && cd android && gradlew.bat assembleDebug && adb install -r ...
+ *        node tests/android-e2e.mjs
+ */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright';
+
+const PKG = 'ru.volna.player';
+const ACTIVITY = `${PKG}/.MainActivity`;
+const CDP_PORT = 9223;
+const ADB = process.env.ADB || 'adb';
+
+function resolveSerial() {
+  if (process.env.ANDROID_SERIAL) return process.env.ANDROID_SERIAL;
+  const out = execFileSync(ADB, ['devices'], { encoding: 'utf8' });
+  const devices = out
+    .split(/\r?\n/)
+    .slice(1)
+    .map((line) => line.trim().split(/\s+/))
+    .filter((parts) => parts[1] === 'device')
+    .map((parts) => parts[0]);
+  if (devices.length === 0) throw new Error('No authorized Android device found');
+  return devices[0];
+}
+
+const SERIAL = resolveSerial();
+
+function adb(...args) {
+  return execFileSync(ADB, ['-s', SERIAL, ...args], { encoding: 'utf8' }).trim();
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let browser = null;
+let page = null;
+let stepNo = 0;
+let failed = false;
+const pageErrors = [];
+
+function step(title) {
+  stepNo += 1;
+  console.log(`\n[${stepNo}] ${title}`);
+}
+
+async function connectWebView() {
+  let lastError;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      const pid = adb('shell', 'pidof', PKG);
+      if (pid) {
+        const appPid = pid.split(/\s+/)[0];
+        adb('forward', `tcp:${CDP_PORT}`, `localabstract:webview_devtools_remote_${appPid}`);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
+        const contexts = browser.contexts();
+        const pages = contexts.flatMap((context) => context.pages());
+        if (pages.length > 0) {
+          page = pages[0];
+          pageErrors.length = 0;
+          page.on('pageerror', (error) => pageErrors.push(error.message));
+          await page.waitForSelector('.m-app', { timeout: 15000 });
+          return;
+        }
+        await browser.close().catch(() => {});
+        browser = null;
+      }
+    } catch (error) {
+      lastError = error;
+      if (browser) await browser.close().catch(() => {});
+      browser = null;
+    }
+    await sleep(500);
+  }
+  throw new Error(`Could not connect to WebView DevTools: ${lastError?.message ?? 'timeout'}`);
+}
+
+async function mediaSession() {
+  const dump = adb('shell', 'dumpsys', 'media_session');
+  const lines = dump.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.includes(`androidx.media3.session.id.volna ${PKG}`));
+  if (start === -1) return { active: false };
+  const slice = lines.slice(start, start + 24);
+  const stateLine = slice.find((line) => line.includes('state=PlaybackState'));
+  const metaLine = slice.find((line) => line.includes('metadata: size='));
+  const stateMatch = stateLine?.match(/state=(\d+)/);
+  return {
+    active: true,
+    state: stateMatch ? Number(stateMatch[1]) : null,
+    metadata: metaLine?.trim() ?? ''
+  };
+}
+
+async function launchFresh() {
+  adb('shell', 'am', 'force-stop', PKG);
+  adb('shell', 'pm', 'clear', PKG);
+  adb('shell', 'pm', 'grant', PKG, 'android.permission.READ_MEDIA_AUDIO');
+  adb('shell', 'pm', 'grant', PKG, 'android.permission.POST_NOTIFICATIONS');
+  adb('shell', 'am', 'start', '-n', ACTIVITY);
+}
+
+try {
+  step('Чистый запуск: разрешения выданы, библиотека из памяти телефона собрана');
+  await launchFresh();
+  await connectWebView();
+  await page.waitForSelector('[data-testid="home-screen"]', { timeout: 30000 });
+  const brandSub = await page.locator('.m-brand-sub').innerText();
+  assert.match(brandSub, /\d+ (трек|трека|треков) на устройстве/, `unexpected brand subtitle: ${brandSub}`);
+  assert.ok((await page.locator('.m-album').count()) > 0, 'expected at least one album card on Home');
+
+  await page.locator('[data-testid="tab-library"]').click();
+  await page.waitForSelector('[data-testid="library-screen"]');
+  const totalTracks = await page.locator('[data-testid="library-tracks"] .m-track').count();
+  assert.ok(totalTracks >= 2, `expected at least 2 tracks on the test phone, got ${totalTracks}`);
+  const titles = await page.locator('[data-testid="library-tracks"] .m-track-title').allInnerTexts();
+  const firstTitle = titles[0];
+  const lastTitle = titles[titles.length - 1];
+  console.log(`   tracks: ${totalTracks}, first: «${firstTitle}», last: «${lastTitle}»`);
+
+  step('Лайк и раздел «Любимые»');
+  const firstRow = page.locator('[data-testid="library-tracks"] .m-track').first();
+  await firstRow.locator('.m-track-like').click();
+  assert.equal(await firstRow.locator('.m-track-like').getAttribute('aria-pressed'), 'true');
+  await page.locator('[data-testid="tab-liked"]').click();
+  await page.waitForSelector('[data-testid="liked-screen"]');
+  assert.equal(await page.locator('[data-testid="liked-tracks"] .m-track').count(), 1);
+  assert.equal(await page.locator('[data-testid="liked-tracks"] .m-track-title').innerText(), firstTitle);
+
+  step('Поиск: совпадения, пустой ответ, подсказки');
+  await page.locator('[data-testid="tab-search"]').click();
+  await page.waitForSelector('[data-testid="search-screen"]');
+  const searchInput = page.locator('[data-testid="search-input"]');
+  await searchInput.fill(firstTitle.split(/\s+/)[0]);
+  await page.locator('[data-testid="search-screen"] .m-track').first().waitFor({ timeout: 5000 });
+  const foundTitles = await page.locator('[data-testid="search-screen"] .m-track-title').allInnerTexts();
+  assert.ok(foundTitles.length >= 1);
+  await searchInput.fill('нет такого запроса');
+  await page.locator('.empty-title', { hasText: 'Ничего не нашлось' }).waitFor();
+  await page.locator('.empty-actions .btn', { hasText: 'Очистить поиск' }).click();
+  await page.locator('.empty-title', { hasText: 'Что хотите послушать?' }).waitFor();
+  assert.equal(await searchInput.inputValue(), '');
+
+  step('Воспроизведение из библиотеки и мини-плеер');
+  await page.locator('[data-testid="tab-library"]').click();
+  await page.waitForSelector('[data-testid="library-screen"]');
+  await page.locator('[data-testid="library-tracks"] .m-track-main').first().click();
+  await page.locator('[data-testid="mini-play"][aria-label="Пауза"]').waitFor({ timeout: 8000 });
+  assert.equal(await page.locator('.m-mini-title').innerText(), firstTitle);
+  await page.waitForFunction(
+    () => parseFloat(document.querySelector('.m-mini-progress span')?.style.width || '0') > 0.5,
+    null,
+    { timeout: 8000 }
+  );
+  const playing = await mediaSession();
+  assert.equal(playing.state, 3, `expected media session PLAYING(3), got ${JSON.stringify(playing)}`);
+  assert.match(playing.metadata, /metadata: size=/, 'expected metadata in media session');
+  console.log('   media session:', playing.metadata.slice(0, 90));
+
+  step('Контекстное меню: «Играть следующим» и «В очередь»');
+  const lastRow = page.locator('[data-testid="library-tracks"] .m-track').last();
+  await lastRow.locator('.m-track-more').click();
+  await page.locator('[data-testid="action-sheet"] .m-sheet').waitFor();
+  await page.locator('.m-sheet-item', { hasText: 'Играть следующим' }).click();
+  await page.locator('[data-testid="action-sheet"]').waitFor({ state: 'detached' });
+
+  step('Фоновое воспроизведение: HOME, медиа-клавиши, возврат в приложение');
+  adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
+  await sleep(1800);
+  const bgPlaying = await mediaSession();
+  assert.equal(bgPlaying.state, 3, `playback should continue in background: ${JSON.stringify(bgPlaying)}`);
+  adb('shell', 'input', 'keyevent', 'KEYCODE_MEDIA_NEXT');
+  await sleep(1600);
+  const bgNext = await mediaSession();
+  assert.equal(bgNext.state, 3, 'media key NEXT should keep playing');
+  assert.notEqual(bgNext.metadata, bgPlaying.metadata, 'NEXT should switch the track in background');
+  adb('shell', 'input', 'keyevent', 'KEYCODE_MEDIA_PAUSE');
+  await sleep(700);
+  assert.equal((await mediaSession()).state, 2, 'media key PAUSE should pause playback');
+  adb('shell', 'input', 'keyevent', 'KEYCODE_MEDIA_PLAY');
+  await sleep(900);
+  assert.equal((await mediaSession()).state, 3, 'media key PLAY should resume playback');
+
+  adb('shell', 'am', 'start', '-n', ACTIVITY);
+  await sleep(600);
+  await page.bringToFront();
+  await page.waitForFunction(
+    (expected) => document.querySelector('.m-mini-title')?.textContent?.trim() === expected,
+    lastTitle,
+    { timeout: 8000 }
+  );
+  assert.equal(await page.locator('[data-testid="mini-play"]').getAttribute('aria-label'), 'Пауза');
+  console.log('   после фонового NEXT приложение показывает:', await page.locator('.m-mini-title').innerText());
+
+  step('Экран «Сейчас играет», очередь, repeat/shuffle, перемотка');
+  await page.locator('.m-mini-info').click();
+  await page.locator('[data-testid="now-playing"]').waitFor();
+  assert.equal(await page.locator('.m-np-title').innerText(), lastTitle);
+  const upcomingBefore = await page.locator('[data-testid="np-queue"] .m-queue-row').count();
+  assert.ok(upcomingBefore >= 1, 'expected upcoming tracks in queue');
+
+  // Prev within the first 3 seconds returns to the previous queue entry.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.locator('.m-np-btn[aria-label="Предыдущий трек"]').click();
+    await sleep(350);
+    if ((await page.locator('.m-np-title').innerText()) === firstTitle) break;
+  }
+  assert.equal(await page.locator('.m-np-title').innerText(), firstTitle);
+
+  await page.locator('.m-np-btn[aria-label="Повтор выключен"]').click();
+  await page.locator('.m-np-btn[aria-label="Повторять очередь"]').waitFor();
+  await page.locator('.m-np-btn[aria-label="Повторять очередь"]').click();
+  await page.locator('.m-np-btn[aria-label="Повторять один трек"]').waitFor();
+  await page.locator('.m-np-btn[aria-label="Повторять один трек"]').click();
+  await page.locator('.m-np-btn[aria-label="Повтор выключен"]').waitFor();
+
+  await page.locator('.m-np-btn[aria-label="Перемешать"]').click();
+  const shuffleOn = page.locator('.m-np-btn[aria-label="Выключить перемешивание"]');
+  await shuffleOn.waitFor();
+  assert.equal(await shuffleOn.getAttribute('aria-pressed'), 'true');
+  await sleep(500);
+  await shuffleOn.click();
+  await page.locator('.m-np-btn[aria-label="Перемешать"]').waitFor();
+  assert.equal(await page.locator('.m-np-title').innerText(), firstTitle, 'shuffle toggle must keep current track');
+
+  // Seek by tapping the middle of the custom touch-friendly progress bar.
+  const seekBar = page.locator('[data-testid="np-seek"]');
+  await seekBar.scrollIntoViewIfNeeded();
+  const box = await seekBar.boundingBox();
+  assert.ok(box, 'seek bar must be visible');
+  const cdp = await page.context().newCDPSession(page);
+  const tapX = box.x + box.width * 0.5;
+  const tapY = box.y + box.height / 2;
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: tapX, y: tapY }]
+  });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach().catch(() => {});
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="np-seek"]');
+      if (!el) return false;
+      const ratio = Number(el.getAttribute('aria-valuenow')) / Number(el.getAttribute('aria-valuemax'));
+      return ratio > 0.3 && ratio < 0.72;
+    },
+    null,
+    { timeout: 4000 }
+  );
+  const ratio = await seekBar.evaluate((el) => Number(el.getAttribute('aria-valuenow')) / Number(el.getAttribute('aria-valuemax')));
+  assert.ok(ratio > 0.3 && ratio < 0.72, `seek bar should jump near the middle, got ratio ${ratio.toFixed(2)}`);
+  console.log(`   seek: ${Math.round(ratio * 100)}%`);
+
+  const upcomingForRemoval = await page.locator('[data-testid="np-queue"] .m-queue-row').count();
+  assert.ok(upcomingForRemoval >= 1);
+  await page.locator('[data-testid="np-queue"] .m-queue-remove').first().click();
+  await page.waitForFunction(
+    (before) => document.querySelectorAll('[data-testid="np-queue"] .m-queue-row').length === before - 1,
+    upcomingForRemoval,
+    { timeout: 6000 }
+  );
+  await page.locator('.m-np-play[aria-label="Пауза"]').waitFor({ timeout: 6000 });
+
+  const clearButton = page.locator('.m-np-clear');
+  if (await clearButton.count()) {
+    await clearButton.click();
+    await page.locator('.m-np-queue-empty').waitFor({ timeout: 6000 });
+  }
+  assert.equal(await page.locator('[data-testid="np-queue"] .m-queue-row').count(), 0);
+  assert.ok(await page.locator('.m-np-btn[aria-label="Следующий трек"]').isDisabled(), 'next must be disabled on the last track');
+
+  await page.locator('.m-np-top-btn').first().click();
+  await page.locator('[data-testid="now-playing"]').waitFor({ state: 'detached' });
+
+  step('Пауза и холодный перезапуск: лайк, очередь и текущий трек сохраняются');
+  await page.locator('[data-testid="mini-play"]').click();
+  await page.locator('[data-testid="mini-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
+  const titleBeforeRestart = await page.locator('.m-mini-title').innerText();
+  await sleep(600);
+
+  adb('shell', 'am', 'force-stop', PKG);
+  await browser.close().catch(() => {});
+  browser = null;
+  page = null;
+  await sleep(500);
+  adb('shell', 'am', 'start', '-n', ACTIVITY);
+  await connectWebView();
+  await page.waitForSelector('[data-testid="home-screen"]', { timeout: 30000 });
+  await page.locator('.m-mini-title').waitFor({ timeout: 8000 });
+  assert.equal(await page.locator('.m-mini-title').innerText(), titleBeforeRestart, 'current track must survive cold restart');
+  await page.locator('[data-testid="mini-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
+
+  await page.locator('[data-testid="tab-liked"]').click();
+  await page.waitForSelector('[data-testid="liked-screen"]');
+  assert.equal(await page.locator('[data-testid="liked-tracks"] .m-track').count(), 1, 'like must survive cold restart');
+  assert.equal(await page.locator('[data-testid="liked-tracks"] .m-track-title').innerText(), firstTitle);
+  await page.locator('[data-testid="tab-library"]').click();
+  assert.equal(await page.locator('[data-testid="library-tracks"] .m-track').count(), totalTracks);
+
+  await page.locator('.m-mini-info').click();
+  await page.locator('[data-testid="now-playing"]').waitFor();
+  assert.equal(await page.locator('.m-np-title').innerText(), titleBeforeRestart);
+  assert.equal(await page.locator('[data-testid="np-queue"] .m-queue-row').count(), 0, 'queue must survive cold restart');
+  await page.locator('[data-testid="np-play"]').click();
+  await page.locator('[data-testid="np-play"][aria-label="Пауза"]').waitFor({ timeout: 8000 });
+  await sleep(1400);
+  const resumedRatio = await page
+    .locator('[data-testid="np-seek"]')
+    .evaluate((el) => Number(el.getAttribute('aria-valuenow')) / Number(el.getAttribute('aria-valuemax')));
+  assert.ok(resumedRatio > 0.001, 'playback should resume after cold restart');
+  await page.locator('[data-testid="np-play"]').click();
+  await page.locator('[data-testid="np-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
+  await page.locator('.m-np-top-btn').first().click();
+
+  step('Системная кнопка «Назад»: закрывает «Сейчас играет», затем возвращает на главную');
+  await page.locator('[data-testid="tab-library"]').click();
+  await page.waitForSelector('[data-testid="library-screen"]');
+  await page.locator('.m-mini-info').click();
+  await page.locator('[data-testid="now-playing"]').waitFor();
+  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+  await page.locator('[data-testid="now-playing"]').waitFor({ state: 'detached', timeout: 5000 });
+  assert.ok(
+    await page.locator('[data-testid="tab-library"]').evaluate((el) => el.classList.contains('active')),
+    'closing Now Playing with Back should keep the current tab'
+  );
+  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+  await page.locator('[data-testid="tab-home"].active').waitFor({ timeout: 5000 });
+
+  assert.deepEqual(pageErrors, [], 'no uncaught JS errors expected');
+  console.log(`\nANDROID E2E PASSED — ${stepNo} steps on ${SERIAL}, 0 page errors`);
+} catch (error) {
+  failed = true;
+  console.error('\nANDROID E2E FAILED:', error.message);
+  try {
+    adb('shell', 'input', 'keyevent', 'KEYCODE_MEDIA_PAUSE');
+  } catch {
+    // ignore
+  }
+  if (page) {
+    try {
+      const failureShot = path.join(os.tmpdir(), 'android-e2e-failure.png');
+      await page.screenshot({ path: failureShot });
+      console.error('screenshot:', failureShot);
+    } catch {
+      // ignore
+    }
+  }
+  if (pageErrors.length) console.error('page errors:', pageErrors);
+  process.exitCode = 1;
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  try {
+    adb('forward', '--remove', `tcp:${CDP_PORT}`);
+  } catch {
+    // ignore
+  }
+  void failed;
+}
