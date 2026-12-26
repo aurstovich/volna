@@ -7,6 +7,14 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFDB4D.svg)](LICENSE)
 
+## Скачать
+
+| Windows 10/11 x64 | Android 13+ (прототип) |
+| --- | --- |
+| **[⬇ Скачать установщик 1.0.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Setup-1.0.0.exe)** | **[⬇ Скачать APK 1.2.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Android-1.2.0.apk)** |
+
+Установщики вынесены в отдельный репозиторий без исходного кода: **[страница загрузки](https://aurstovich.github.io/volna-releases/)** · [aurstovich/volna-releases](https://github.com/aurstovich/volna-releases). Там же контрольные суммы SHA-256 и прошлые версии. Android-версия (прототип) лежит в ветке [`android`](https://github.com/aurstovich/volna/tree/android).
+
 ![Главная страница «Волны»](docs/screenshots/home.png)
 
 ## Возможности
@@ -30,7 +38,7 @@
 
 ### Готовый установщик
 
-1. Скачайте `Volna-Setup-1.0.0.exe` со страницы [Releases](https://github.com/aurstovich/volna/releases/latest).
+1. Скачайте `Volna-Setup-1.0.0.exe` со [страницы загрузки](https://aurstovich.github.io/volna-releases/) или из [Releases репозитория установщиков](https://github.com/aurstovich/volna-releases/releases/latest).
 2. Запустите установщик. Он ставится для текущего пользователя, права администратора не нужны.
 3. Установщик не подписан сертификатом, поэтому SmartScreen при первом запуске может показать предупреждение «Неизвестный издатель» — нажмите «Подробнее» → «Всё равно запустить».
 
