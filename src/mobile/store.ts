@@ -13,7 +13,7 @@ import {
   setRepeat as setRepeatPure,
   toggleShuffle as toggleShufflePure
 } from '@shared/queue';
-import type { Album, Artist, QueueState, RepeatMode, Track } from '@shared/types';
+import type { Album, Artist, Playlist, QueueState, RepeatMode, Track } from '@shared/types';
 import {
   VolnaNative,
   buildMobileLibrary,
@@ -23,7 +23,7 @@ import {
   type NativeRepeat
 } from './native';
 
-export type MobileTab = 'home' | 'library' | 'search' | 'liked';
+export type MobileTab = 'home' | 'library' | 'search' | 'playlists' | 'liked';
 export type MobileSortKey = 'title' | 'artist' | 'added';
 export type PermissionPhase = 'checking' | 'granted' | 'denied';
 
@@ -31,6 +31,13 @@ export interface MobileToast {
   id: number;
   message: string;
   kind: 'info' | 'success' | 'error';
+}
+
+export interface PlaylistEditorState {
+  mode: 'create' | 'rename';
+  playlistId?: string;
+  pendingTrackIds?: string[];
+  openAfterCreate?: boolean;
 }
 
 export interface MobileState {
@@ -46,11 +53,15 @@ export interface MobileState {
   albumsById: Record<string, Album>;
   artistsById: Record<string, Artist>;
   uriById: Record<string, string>;
+  trackCovers: Record<string, string>;
+  albumCovers: Record<string, string>;
+  duplicatesRemoved: number;
   scannedAt: number | null;
   scanning: boolean;
 
   likes: string[];
   queue: QueueState;
+  playlists: Playlist[];
   isPlaying: boolean;
   positionMs: number;
   durationMs: number;
@@ -60,6 +71,14 @@ export interface MobileState {
   searchQuery: string;
   nowPlayingOpen: boolean;
   actionTrackId: string | null;
+  actionPlaylistId: string | null;
+
+  selectedPlaylistId: string | null;
+  playlistEditor: PlaylistEditorState | null;
+  addToPlaylistTrackId: string | null;
+  trackPickerPlaylistId: string | null;
+  confirmDeletePlaylistId: string | null;
+
   toast: MobileToast | null;
 
   init: () => Promise<void>;
@@ -71,11 +90,28 @@ export interface MobileState {
   setSortKey: (sortKey: MobileSortKey) => void;
   setSearchQuery: (query: string) => void;
   setNowPlayingOpen: (open: boolean) => void;
-  setActionTrack: (trackId: string | null) => void;
+  setActionTrack: (trackId: string | null, playlistId?: string | null) => void;
   notify: (message: string, kind?: MobileToast['kind']) => void;
   dismissToast: (id: number) => void;
 
+  openPlaylist: (playlistId: string) => void;
+  closePlaylist: () => void;
+  openPlaylistEditor: (state: PlaylistEditorState) => void;
+  closePlaylistEditor: () => void;
+  openAddToPlaylist: (trackId: string) => void;
+  closeAddToPlaylist: () => void;
+  openTrackPicker: (playlistId: string) => void;
+  closeTrackPicker: () => void;
+  setConfirmDeletePlaylistId: (playlistId: string | null) => void;
+
   toggleLike: (trackId: string) => void;
+  createPlaylist: (name: string, trackIds?: string[]) => string;
+  renamePlaylist: (playlistId: string, name: string) => void;
+  deletePlaylist: (playlistId: string) => void;
+  addToPlaylist: (playlistId: string, trackIds: string[]) => number;
+  removeFromPlaylist: (playlistId: string, trackId: string) => void;
+  movePlaylistTrack: (playlistId: string, fromIndex: number, toIndex: number) => void;
+
   playTracks: (trackIds: string[], startId?: string, options?: { shuffle?: boolean }) => void;
   playShuffle: (trackIds: string[]) => void;
   playFromQueuePos: (orderPos: number) => void;
@@ -151,14 +187,64 @@ function toNativeRepeat(repeat: RepeatMode): NativeRepeat {
   return repeat === 'all' || repeat === 'one' ? repeat : 'off';
 }
 
+function makePlaylistId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `pl_${crypto.randomUUID()}`;
+    }
+  } catch {
+    // fall through
+  }
+  return `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function sanitizePlaylists(playlists: Playlist[], validIds: ReadonlySet<string>): Playlist[] {
+  let changed = false;
+  const next = playlists.map((playlist) => {
+    const trackIds = playlist.trackIds.filter((id) => validIds.has(id));
+    if (trackIds.length === playlist.trackIds.length) return playlist;
+    changed = true;
+    return { ...playlist, trackIds };
+  });
+  return changed ? next : playlists;
+}
+
+function normalizeLoadedPlaylists(raw: unknown): Playlist[] {
+  if (!Array.isArray(raw)) return [];
+  const result: Playlist[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    if (typeof item.id !== 'string' || !item.id) continue;
+    const trackIds = Array.isArray(item.trackIds)
+      ? item.trackIds.filter((id): id is string => typeof id === 'string')
+      : [];
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : 'Плейлист';
+    result.push({
+      id: item.id,
+      name,
+      trackIds,
+      createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
+      updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now()
+    });
+  }
+  return result;
+}
+
 interface PersistedMobileState {
   version: 1;
   likes: string[];
   queue: QueueState;
+  playlists: Playlist[];
 }
 
 function parsePersisted(json: string): PersistedMobileState {
-  const fallback: PersistedMobileState = { version: 1, likes: [], queue: createEmptyQueue() };
+  const fallback: PersistedMobileState = {
+    version: 1,
+    likes: [],
+    queue: createEmptyQueue(),
+    playlists: []
+  };
   if (!json) return fallback;
   try {
     const raw = JSON.parse(json) as Record<string, unknown>;
@@ -178,7 +264,7 @@ function parsePersisted(json: string): PersistedMobileState {
       const repeat = rawQueue.repeat === 'all' || rawQueue.repeat === 'one' ? rawQueue.repeat : 'off';
       queue = { items, order, pos, shuffle: Boolean(rawQueue.shuffle), repeat };
     }
-    return { version: 1, likes, queue };
+    return { version: 1, likes, queue, playlists: normalizeLoadedPlaylists(raw.playlists) };
   } catch {
     return fallback;
   }
@@ -186,14 +272,21 @@ function parsePersisted(json: string): PersistedMobileState {
 
 let saveTimer: number | null = null;
 let seekTimer: number | null = null;
-let pollSuppressedUntil = 0;
 let toastTimer: number | null = null;
 let toastSeq = 0;
 let persistedLoaded = false;
 let listenerAttached = false;
+let pollSuppressedUntil = 0;
 
-function persistNow(likes: string[], queue: QueueState): void {
-  const payload: PersistedMobileState = { version: 1, likes, queue };
+type PersistableState = Pick<MobileState, 'likes' | 'queue' | 'playlists'>;
+
+function persistNow(state: PersistableState): void {
+  const payload: PersistedMobileState = {
+    version: 1,
+    likes: state.likes,
+    queue: state.queue,
+    playlists: state.playlists
+  };
   void VolnaNative.saveState({ json: JSON.stringify(payload) }).catch(() => undefined);
 }
 
@@ -202,15 +295,14 @@ export function flushMobilePersist(): void {
     window.clearTimeout(saveTimer);
     saveTimer = null;
   }
-  const state = useMobileStore.getState();
-  persistNow(state.likes, state.queue);
+  persistNow(useMobileStore.getState());
 }
 
-function schedulePersist(likes: string[], queue: QueueState): void {
+function schedulePersist(): void {
   if (saveTimer !== null) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     saveTimer = null;
-    persistNow(likes, queue);
+    persistNow(useMobileStore.getState());
   }, 150);
 }
 
@@ -265,7 +357,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       durationMs,
       ...(holdOptimisticPosition ? {} : { positionMs })
     });
-    if (queue !== state.queue) schedulePersist(get().likes, get().queue);
+    if (queue !== state.queue) schedulePersist();
   };
 
   const syncQueue = async (queue: QueueState, autoplay: boolean, positionMs = 0): Promise<void> => {
@@ -292,7 +384,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         pos: clamp(queue.pos, 0, items.length - 1)
       };
       set({ queue: effectiveQueue });
-      schedulePersist(get().likes, effectiveQueue);
+      schedulePersist();
     }
     const index = clamp(effectiveQueue.pos, 0, effectiveItems.length - 1);
     try {
@@ -313,7 +405,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
 
   const commitQueue = (queue: QueueState): void => {
     set({ queue });
-    schedulePersist(get().likes, queue);
+    schedulePersist();
   };
 
   const playOrderFrom = (queue: QueueState, autoplay: boolean, positionMs: number): void => {
@@ -351,7 +443,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       try {
         const stored = await VolnaNative.loadState();
         const parsed = parsePersisted(stored.json ?? '');
-        set({ likes: parsed.likes, queue: parsed.queue });
+        set({ likes: parsed.likes, queue: parsed.queue, playlists: parsed.playlists });
       } catch {
         // start with an empty profile
       }
@@ -362,6 +454,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     const validIds = new Set(lib.tracks.filter((track) => Boolean(lib.uriById[track.id])).map((track) => track.id));
     const likes = get().likes.filter((id) => validIds.has(id));
     const queue = sanitizeQueue(get().queue, validIds);
+    const playlists = sanitizePlaylists(get().playlists, validIds);
 
     set({
       tracks: lib.tracks,
@@ -369,11 +462,15 @@ export const useMobileStore = create<MobileState>((set, get) => {
       artists: lib.artists,
       ...maps,
       uriById: lib.uriById,
+      trackCovers: lib.trackCovers,
+      albumCovers: lib.albumCovers,
+      duplicatesRemoved: lib.duplicatesRemoved,
       scannedAt: lib.scannedAt,
       likes,
-      queue
+      queue,
+      playlists
     });
-    schedulePersist(likes, queue);
+    schedulePersist();
 
     let native: NativePlaybackState | null = null;
     try {
@@ -406,7 +503,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         positionMs: clamp(native.positionMs, 0, durationMs > 0 ? durationMs : native.positionMs),
         durationMs
       });
-      schedulePersist(get().likes, nextQueue);
+      schedulePersist();
     } else if (queue.pos >= 0 && currentTrackId(queue)) {
       const currentId = currentTrackId(queue)!;
       const track = get().tracksById[currentId];
@@ -432,11 +529,15 @@ export const useMobileStore = create<MobileState>((set, get) => {
     albumsById: {},
     artistsById: {},
     uriById: {},
+    trackCovers: {},
+    albumCovers: {},
+    duplicatesRemoved: 0,
     scannedAt: null,
     scanning: false,
 
     likes: [],
     queue: createEmptyQueue(),
+    playlists: [],
     isPlaying: false,
     positionMs: 0,
     durationMs: 0,
@@ -446,6 +547,14 @@ export const useMobileStore = create<MobileState>((set, get) => {
     searchQuery: '',
     nowPlayingOpen: false,
     actionTrackId: null,
+    actionPlaylistId: null,
+
+    selectedPlaylistId: null,
+    playlistEditor: null,
+    addToPlaylistTrackId: null,
+    trackPickerPlaylistId: null,
+    confirmDeletePlaylistId: null,
+
     toast: null,
 
     async init() {
@@ -505,6 +614,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         );
         const likes = prev.likes.filter((id) => validIds.has(id));
         const queue = sanitizeQueue(prev.queue, validIds);
+        const playlists = sanitizePlaylists(prev.playlists, validIds);
         const queueChanged = !queueEquals(prev.queue, queue);
         const prevCurrent = currentTrackId(prev.queue);
         const nextCurrent = currentTrackId(queue);
@@ -516,12 +626,16 @@ export const useMobileStore = create<MobileState>((set, get) => {
           artists: lib.artists,
           ...maps,
           uriById: lib.uriById,
+          trackCovers: lib.trackCovers,
+          albumCovers: lib.albumCovers,
+          duplicatesRemoved: lib.duplicatesRemoved,
           scannedAt: lib.scannedAt,
           likes,
           queue,
+          playlists,
           scanning: false
         });
-        schedulePersist(likes, queue);
+        schedulePersist();
 
         if (queueChanged) {
           if (!nextCurrent) {
@@ -552,7 +666,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     },
 
     setTab(tab) {
-      set({ tab, actionTrackId: null });
+      set({ tab, selectedPlaylistId: null, actionTrackId: null, actionPlaylistId: null });
     },
     setSortKey(sortKey) {
       set({ sortKey });
@@ -563,12 +677,40 @@ export const useMobileStore = create<MobileState>((set, get) => {
     setNowPlayingOpen(nowPlayingOpen) {
       set({ nowPlayingOpen });
     },
-    setActionTrack(actionTrackId) {
-      set({ actionTrackId });
+    setActionTrack(actionTrackId, playlistId = null) {
+      set({ actionTrackId, actionPlaylistId: actionTrackId ? playlistId : null });
     },
     notify,
     dismissToast(id) {
       if (get().toast?.id === id) set({ toast: null });
+    },
+
+    openPlaylist(playlistId) {
+      set({ tab: 'playlists', selectedPlaylistId: playlistId, actionTrackId: null, actionPlaylistId: null });
+    },
+    closePlaylist() {
+      set({ selectedPlaylistId: null });
+    },
+    openPlaylistEditor(state) {
+      set({ playlistEditor: state, actionTrackId: null, actionPlaylistId: null, addToPlaylistTrackId: null });
+    },
+    closePlaylistEditor() {
+      set({ playlistEditor: null });
+    },
+    openAddToPlaylist(trackId) {
+      set({ addToPlaylistTrackId: trackId, actionTrackId: null, actionPlaylistId: null });
+    },
+    closeAddToPlaylist() {
+      set({ addToPlaylistTrackId: null });
+    },
+    openTrackPicker(playlistId) {
+      set({ trackPickerPlaylistId: playlistId });
+    },
+    closeTrackPicker() {
+      set({ trackPickerPlaylistId: null });
+    },
+    setConfirmDeletePlaylistId(playlistId) {
+      set({ confirmDeletePlaylistId: playlistId });
     },
 
     toggleLike(trackId) {
@@ -577,7 +719,110 @@ export const useMobileStore = create<MobileState>((set, get) => {
       const liked = state.likes.includes(trackId);
       const likes = liked ? state.likes.filter((id) => id !== trackId) : [trackId, ...state.likes];
       set({ likes });
-      schedulePersist(likes, state.queue);
+      schedulePersist();
+    },
+
+    createPlaylist(name, trackIds = []) {
+      const state = get();
+      const now = Date.now();
+      const ids = trackIds.filter((id) => Boolean(state.tracksById[id]));
+      const playlist: Playlist = {
+        id: makePlaylistId(),
+        name: name.trim() || 'Новый плейлист',
+        trackIds: ids,
+        createdAt: now,
+        updatedAt: now
+      };
+      set({ playlists: [...state.playlists, playlist] });
+      schedulePersist();
+      return playlist.id;
+    },
+
+    renamePlaylist(playlistId, name) {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const state = get();
+      const playlists = state.playlists.map((playlist) =>
+        playlist.id === playlistId ? { ...playlist, name: trimmed, updatedAt: Date.now() } : playlist
+      );
+      set({ playlists });
+      schedulePersist();
+    },
+
+    deletePlaylist(playlistId) {
+      const state = get();
+      const playlists = state.playlists.filter((playlist) => playlist.id !== playlistId);
+      if (playlists.length === state.playlists.length) return;
+      set({
+        playlists,
+        selectedPlaylistId: state.selectedPlaylistId === playlistId ? null : state.selectedPlaylistId,
+        confirmDeletePlaylistId: null
+      });
+      schedulePersist();
+    },
+
+    addToPlaylist(playlistId, trackIds) {
+      const state = get();
+      const playlist = state.playlists.find((p) => p.id === playlistId);
+      if (!playlist) return 0;
+      const existing = new Set(playlist.trackIds);
+      const added: string[] = [];
+      for (const id of trackIds) {
+        if (state.tracksById[id] && !existing.has(id)) {
+          existing.add(id);
+          added.push(id);
+        }
+      }
+      if (added.length === 0) return 0;
+      const playlists = state.playlists.map((p) =>
+        p.id === playlistId
+          ? { ...p, trackIds: [...p.trackIds, ...added], updatedAt: Date.now() }
+          : p
+      );
+      set({ playlists });
+      schedulePersist();
+      return added.length;
+    },
+
+    removeFromPlaylist(playlistId, trackId) {
+      const state = get();
+      let changed = false;
+      const playlists = state.playlists.map((playlist) => {
+        if (playlist.id !== playlistId || !playlist.trackIds.includes(trackId)) return playlist;
+        changed = true;
+        return {
+          ...playlist,
+          trackIds: playlist.trackIds.filter((id) => id !== trackId),
+          updatedAt: Date.now()
+        };
+      });
+      if (!changed) return;
+      set({ playlists });
+      schedulePersist();
+    },
+
+    movePlaylistTrack(playlistId, fromIndex, toIndex) {
+      const state = get();
+      const playlist = state.playlists.find((p) => p.id === playlistId);
+      if (!playlist) return;
+      const length = playlist.trackIds.length;
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= length ||
+        toIndex >= length ||
+        fromIndex === toIndex
+      ) {
+        return;
+      }
+      const trackIds = playlist.trackIds.slice();
+      const [moved] = trackIds.splice(fromIndex, 1);
+      trackIds.splice(toIndex, 0, moved);
+      const playlists = state.playlists.map((p) =>
+        p.id === playlistId ? { ...p, trackIds, updatedAt: Date.now() } : p
+      );
+      set({ playlists });
+      schedulePersist();
     },
 
     playTracks(trackIds, startId, options = {}) {
@@ -720,7 +965,10 @@ export const useMobileStore = create<MobileState>((set, get) => {
     seek(positionMs) {
       const state = get();
       if (!currentTrackId(state.queue)) return;
-      const total = state.durationMs > 0 ? state.durationMs : Math.round((state.tracksById[currentTrackId(state.queue)!]?.duration ?? 0) * 1000);
+      const total =
+        state.durationMs > 0
+          ? state.durationMs
+          : Math.round((state.tracksById[currentTrackId(state.queue)!]?.duration ?? 0) * 1000);
       const target = clamp(positionMs, 0, Math.max(0, total));
       pollSuppressedUntil = Date.now() + 450;
       set({ positionMs: target });
@@ -826,7 +1074,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
         }
         const currentId = currentTrackId(state.queue);
         const track = currentId ? state.tracksById[currentId] : null;
-        const durationMs = pos.durationMs > 0 ? pos.durationMs : track ? Math.round(track.duration * 1000) : state.durationMs;
+        const durationMs =
+          pos.durationMs > 0 ? pos.durationMs : track ? Math.round(track.duration * 1000) : state.durationMs;
         const positionMs = clamp(pos.positionMs, 0, durationMs > 0 ? durationMs : pos.positionMs);
         set({ isPlaying: pos.isPlaying, positionMs, durationMs });
       } catch {

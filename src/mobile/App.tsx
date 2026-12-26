@@ -11,6 +11,13 @@ import {
   SplashScreen,
   ToastView
 } from './overlays';
+import {
+  AddToPlaylistSheet,
+  ConfirmDeleteSheet,
+  PlaylistEditorSheet,
+  PlaylistsScreen,
+  TrackPickerSheet
+} from './playlists';
 
 export function App() {
   const permission = useMobileStore((s) => s.permission);
@@ -49,6 +56,26 @@ export function App() {
           }
           if (store.actionTrackId) {
             store.setActionTrack(null);
+            return;
+          }
+          if (store.trackPickerPlaylistId) {
+            store.closeTrackPicker();
+            return;
+          }
+          if (store.addToPlaylistTrackId) {
+            store.closeAddToPlaylist();
+            return;
+          }
+          if (store.playlistEditor) {
+            store.closePlaylistEditor();
+            return;
+          }
+          if (store.confirmDeletePlaylistId) {
+            store.setConfirmDeletePlaylistId(null);
+            return;
+          }
+          if (store.tab === 'playlists' && store.selectedPlaylistId) {
+            store.closePlaylist();
             return;
           }
           if (store.tab !== 'home') {
@@ -101,6 +128,7 @@ export function App() {
         {tab === 'home' && <HomeScreen />}
         {tab === 'library' && <LibraryScreen />}
         {tab === 'search' && <SearchScreen />}
+        {tab === 'playlists' && <PlaylistsScreen />}
         {tab === 'liked' && <LikedScreen />}
       </main>
       <div className="m-bottom">
@@ -109,6 +137,10 @@ export function App() {
       </div>
       {nowPlayingOpen && <NowPlaying />}
       {actionTrackId && <ActionSheet />}
+      <AddToPlaylistSheet />
+      <TrackPickerSheet />
+      <PlaylistEditorSheet />
+      <ConfirmDeleteSheet />
       <ToastView />
     </div>
   );

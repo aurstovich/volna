@@ -7,6 +7,8 @@ interface CoverArtProps {
   seed: string;
   label: string;
   coverKey?: string | null;
+  /** Direct image URL (used by the Android build for MediaStore artwork thumbnails). */
+  src?: string | null;
   className?: string;
   radius?: number | string;
   round?: boolean;
@@ -157,24 +159,33 @@ function GeneratedCover({
   );
 }
 
-export function CoverArt({ seed, label, coverKey, className, radius = 14, round = false, forceGenerated = false }: CoverArtProps) {
+export function CoverArt({
+  seed,
+  label,
+  coverKey,
+  src,
+  className,
+  radius = 14,
+  round = false,
+  forceGenerated = false
+}: CoverArtProps) {
   const reactId = useId();
   const uid = reactId.replace(/[^a-zA-Z0-9_-]/g, '');
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-  }, [coverKey]);
+  }, [coverKey, src]);
 
-  const showImage = Boolean(coverKey) && !failed && !forceGenerated;
+  const imageSrc = !failed && !forceGenerated ? (src || (coverKey ? coverUrl(coverKey) : null)) : null;
 
   return (
     <div
       className={cn('cover-art', className)}
       style={{ ...coverCssVars(seed), borderRadius: round ? '50%' : radius }}
     >
-      {showImage && coverKey ? (
-        <img src={coverUrl(coverKey)} alt="" draggable={false} onError={() => setFailed(true)} />
+      {imageSrc ? (
+        <img src={imageSrc} alt="" draggable={false} onError={() => setFailed(true)} />
       ) : (
         <GeneratedCover seed={seed} label={label} uid={uid} centered={round} />
       )}

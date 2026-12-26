@@ -18,11 +18,13 @@ import {
   SectionHead,
   TrackRow
 } from './components';
+import { PlaylistShelfCard } from './playlists';
 
 export function HomeScreen() {
   const tracks = useMobileStore((s) => s.tracks);
   const albums = useMobileStore((s) => s.albums);
   const artists = useMobileStore((s) => s.artists);
+  const playlists = useMobileStore((s) => s.playlists);
   const playShuffle = useMobileStore((s) => s.playShuffle);
   const playTracks = useMobileStore((s) => s.playTracks);
   const setTab = useMobileStore((s) => s.setTab);
@@ -123,6 +125,21 @@ export function HomeScreen() {
           <div className="m-shelf m-shelf-artists">
             {artists.map((artist) => (
               <ArtistCardMobile key={artist.id} artist={artist} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {playlists.length > 0 && (
+        <section className="m-section">
+          <SectionHead
+            title="Ваши плейлисты"
+            count={playlists.length}
+            action={{ label: 'Все', onClick: () => setTab('playlists') }}
+          />
+          <div className="m-shelf">
+            {playlists.map((playlist) => (
+              <PlaylistShelfCard key={playlist.id} playlist={playlist} />
             ))}
           </div>
         </section>

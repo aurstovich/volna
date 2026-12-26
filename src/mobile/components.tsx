@@ -43,10 +43,12 @@ interface TrackRowProps {
   track: Track;
   contextIds: string[];
   showArtist?: boolean;
+  playlistId?: string;
 }
 
-export function TrackRow({ track, contextIds, showArtist = true }: TrackRowProps) {
+export function TrackRow({ track, contextIds, showArtist = true, playlistId }: TrackRowProps) {
   const albumsById = useMobileStore((s) => s.albumsById);
+  const trackCovers = useMobileStore((s) => s.trackCovers);
   const currentId = useMobileStore((s) => currentTrackId(s.queue));
   const isPlaying = useMobileStore((s) => s.isPlaying);
   const liked = useMobileStore((s) => s.likes.includes(track.id));
@@ -69,6 +71,7 @@ export function TrackRow({ track, contextIds, showArtist = true }: TrackRowProps
         <CoverArt
           seed={track.albumId}
           label={album ? albumCoverLabel(album) : track.album}
+          src={trackCovers[track.id]}
           radius={10}
         />
       </button>
@@ -101,7 +104,7 @@ export function TrackRow({ track, contextIds, showArtist = true }: TrackRowProps
       <button
         type="button"
         className="m-track-more"
-        onClick={() => setActionTrack(track.id)}
+        onClick={() => setActionTrack(track.id, playlistId ?? null)}
         aria-label={`Действия с треком «${track.title}»`}
       >
         <Icon name="more" size={19} />
@@ -117,6 +120,7 @@ export function formatTrackDuration(seconds: number): string {
 
 export function AlbumCardMobile({ album }: { album: Album }) {
   const playTracks = useMobileStore((s) => s.playTracks);
+  const albumCovers = useMobileStore((s) => s.albumCovers);
 
   return (
     <button
@@ -128,7 +132,7 @@ export function AlbumCardMobile({ album }: { album: Album }) {
       aria-label={`Слушать альбом «${album.title}»`}
     >
       <div className="m-album-cover">
-        <CoverArt seed={album.id} label={albumCoverLabel(album)} radius={14} />
+        <CoverArt seed={album.id} label={albumCoverLabel(album)} src={albumCovers[album.id]} radius={14} />
         <span className="m-album-play" aria-hidden="true">
           <Icon name="play" size={16} />
         </span>
@@ -166,6 +170,7 @@ export function MiniPlayer() {
   const queue = useMobileStore((s) => s.queue);
   const tracksById = useMobileStore((s) => s.tracksById);
   const albumsById = useMobileStore((s) => s.albumsById);
+  const trackCovers = useMobileStore((s) => s.trackCovers);
   const isPlaying = useMobileStore((s) => s.isPlaying);
   const positionMs = useMobileStore((s) => s.positionMs);
   const durationMs = useMobileStore((s) => s.durationMs);
@@ -197,7 +202,12 @@ export function MiniPlayer() {
         onClick={() => setNowPlayingOpen(true)}
         aria-label="Открыть экран «Сейчас играет»"
       >
-        <CoverArt seed={track.albumId} label={album ? albumCoverLabel(album) : track.album} radius={10} />
+        <CoverArt
+          seed={track.albumId}
+          label={album ? albumCoverLabel(album) : track.album}
+          src={trackCovers[track.id]}
+          radius={10}
+        />
       </button>
       <button type="button" className="m-mini-info" onClick={() => setNowPlayingOpen(true)}>
         <span className="m-mini-title">{track.title}</span>
@@ -229,6 +239,7 @@ const TABS: Array<{ id: MobileTab; label: string; icon: IconName }> = [
   { id: 'home', label: 'Главная', icon: 'home' },
   { id: 'library', label: 'Музыка', icon: 'library' },
   { id: 'search', label: 'Поиск', icon: 'search' },
+  { id: 'playlists', label: 'Плейлисты', icon: 'queue' },
   { id: 'liked', label: 'Любимые', icon: 'heart' }
 ];
 

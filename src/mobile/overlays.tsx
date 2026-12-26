@@ -87,6 +87,7 @@ export function NowPlaying() {
   const queue = useMobileStore((s) => s.queue);
   const tracksById = useMobileStore((s) => s.tracksById);
   const albumsById = useMobileStore((s) => s.albumsById);
+  const trackCovers = useMobileStore((s) => s.trackCovers);
   const likes = useMobileStore((s) => s.likes);
   const isPlaying = useMobileStore((s) => s.isPlaying);
   const positionMs = useMobileStore((s) => s.positionMs);
@@ -166,7 +167,12 @@ export function NowPlaying() {
         </div>
 
         <div className="m-np-art">
-          <CoverArt seed={track.albumId} label={album ? albumCoverLabel(album) : track.album} radius={24} />
+          <CoverArt
+            seed={track.albumId}
+            label={album ? albumCoverLabel(album) : track.album}
+            src={trackCovers[track.id]}
+            radius={24}
+          />
         </div>
 
         <div className="m-np-meta">
@@ -267,6 +273,7 @@ export function NowPlaying() {
                       <CoverArt
                         seed={item.albumId}
                         label={itemAlbum ? albumCoverLabel(itemAlbum) : item.album}
+                        src={trackCovers[item.id]}
                         radius={9}
                       />
                       <span className="m-queue-info">
@@ -296,15 +303,21 @@ export function NowPlaying() {
 
 export function ActionSheet() {
   const actionTrackId = useMobileStore((s) => s.actionTrackId);
+  const actionPlaylistId = useMobileStore((s) => s.actionPlaylistId);
   const setActionTrack = useMobileStore((s) => s.setActionTrack);
   const tracks = useMobileStore((s) => s.tracks);
   const tracksById = useMobileStore((s) => s.tracksById);
   const albumsById = useMobileStore((s) => s.albumsById);
+  const trackCovers = useMobileStore((s) => s.trackCovers);
   const likes = useMobileStore((s) => s.likes);
+  const playlists = useMobileStore((s) => s.playlists);
   const sortKey = useMobileStore((s) => s.sortKey);
   const playTracks = useMobileStore((s) => s.playTracks);
   const addToQueue = useMobileStore((s) => s.addToQueue);
   const toggleLike = useMobileStore((s) => s.toggleLike);
+  const openAddToPlaylist = useMobileStore((s) => s.openAddToPlaylist);
+  const removeFromPlaylist = useMobileStore((s) => s.removeFromPlaylist);
+  const movePlaylistTrack = useMobileStore((s) => s.movePlaylistTrack);
   const notify = useMobileStore((s) => s.notify);
 
   if (!actionTrackId) return null;
@@ -313,6 +326,8 @@ export function ActionSheet() {
 
   const album = albumsById[track.albumId];
   const liked = likes.includes(track.id);
+  const playlist = actionPlaylistId ? playlists.find((item) => item.id === actionPlaylistId) : undefined;
+  const playlistIndex = playlist ? playlist.trackIds.indexOf(track.id) : -1;
   const close = () => setActionTrack(null);
 
   const playInLibrary = () => {
@@ -349,7 +364,12 @@ export function ActionSheet() {
         <div className="m-sheet-handle" aria-hidden="true" />
         <div className="m-sheet-head">
           <div className="m-sheet-cover">
-            <CoverArt seed={track.albumId} label={album ? albumCoverLabel(album) : track.album} radius={10} />
+            <CoverArt
+              seed={track.albumId}
+              label={album ? albumCoverLabel(album) : track.album}
+              src={trackCovers[track.id]}
+              radius={10}
+            />
           </div>
           <div className="m-sheet-info">
             <div className="m-sheet-title">{track.title}</div>
@@ -369,10 +389,66 @@ export function ActionSheet() {
           <Icon name="queue" size={20} />
           В очередь
         </button>
+        <button
+          type="button"
+          className="m-sheet-item"
+          onClick={() => {
+            close();
+            openAddToPlaylist(track.id);
+          }}
+        >
+          <Icon name="list-plus" size={20} />
+          Добавить в плейлист
+        </button>
         <button type="button" className="m-sheet-item" onClick={like}>
           <Icon name={liked ? 'heart-filled' : 'heart'} size={20} />
           {liked ? 'Убрать из любимых' : 'В любимые'}
         </button>
+
+        {playlist && playlistIndex >= 0 && (
+          <>
+            <div className="m-sheet-sep" />
+            <button
+              type="button"
+              className="m-sheet-item"
+              disabled={playlistIndex <= 0}
+              onClick={() => {
+                const index = playlistIndex;
+                close();
+                movePlaylistTrack(playlist.id, index, index - 1);
+              }}
+            >
+              <Icon name="chevron-down" size={20} style={{ transform: 'rotate(180deg)' }} />
+              Переместить выше
+            </button>
+            <button
+              type="button"
+              className="m-sheet-item"
+              disabled={playlistIndex >= playlist.trackIds.length - 1}
+              onClick={() => {
+                const index = playlistIndex;
+                close();
+                movePlaylistTrack(playlist.id, index, index + 1);
+              }}
+            >
+              <Icon name="chevron-down" size={20} />
+              Переместить ниже
+            </button>
+            <button
+              type="button"
+              className="m-sheet-item m-sheet-danger"
+              onClick={() => {
+                close();
+                removeFromPlaylist(playlist.id, track.id);
+                notify(`Убрано из плейлиста «${playlist.name}»`, 'info');
+              }}
+            >
+              <Icon name="trash" size={20} />
+              Убрать из плейлиста
+            </button>
+          </>
+        )}
+
         <div className="m-sheet-sep" />
         <button type="button" className="m-sheet-item m-sheet-cancel" onClick={close}>
           Отмена

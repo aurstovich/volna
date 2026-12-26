@@ -120,7 +120,17 @@ try {
   const titles = await page.locator('[data-testid="library-tracks"] .m-track-title').allInnerTexts();
   const firstTitle = titles[0];
   const lastTitle = titles[titles.length - 1];
-  console.log(`   tracks: ${totalTracks}, first: «${firstTitle}», last: «${lastTitle}»`);
+  await sleep(700);
+  const coverStats = await page.evaluate(() => {
+    const imgs = [...document.querySelectorAll('[data-testid="library-tracks"] .m-track-cover img')];
+    return { count: imgs.length, loaded: imgs.filter((img) => img.complete && img.naturalWidth > 0).length };
+  });
+  if (coverStats.count > 0) {
+    assert.equal(coverStats.loaded, coverStats.count, 'embedded cover images should load from the Capacitor cache');
+  }
+  console.log(
+    `   tracks: ${totalTracks} (duplicates collapsed), covers: ${coverStats.loaded}/${coverStats.count}, first: «${firstTitle}»`
+  );
 
   step('Лайк и раздел «Любимые»');
   const firstRow = page.locator('[data-testid="library-tracks"] .m-track').first();
@@ -276,7 +286,104 @@ try {
   await page.locator('.m-np-top-btn').first().click();
   await page.locator('[data-testid="now-playing"]').waitFor({ state: 'detached' });
 
-  step('Пауза и холодный перезапуск: лайк, очередь и текущий трек сохраняются');
+  step('Плейлисты: создание, добавление треков, порядок, переименование, «Добавить в плейлист»');
+  const playlistTitlesLocator = () => page.locator('[data-testid="playlist-tracks"] .m-track-title').allInnerTexts();
+
+  await page.locator('[data-testid="tab-playlists"]').click();
+  await page.waitForSelector('[data-testid="playlists-screen"]');
+  await page.locator('.empty-title', { hasText: 'Плейлистов пока нет' }).waitFor();
+  await page.locator('.empty-actions .btn', { hasText: 'Новый плейлист' }).click();
+  await page.locator('[data-testid="playlist-editor"]').waitFor();
+  await page.locator('[data-testid="playlist-name-input"]').fill('Для дороги');
+  await page.locator('[data-testid="playlist-save"]').click();
+  await page.locator('[data-testid="playlist-detail"]').waitFor();
+  assert.equal(await page.locator('[data-testid="playlist-title"]').innerText(), 'Для дороги');
+  await page.locator('.empty-title', { hasText: 'В плейлисте пока нет треков' }).waitFor();
+
+  await page.locator('[data-testid="playlist-add-tracks"]').click();
+  await page.locator('[data-testid="track-picker"]').waitFor();
+  assert.equal(await page.locator('[data-testid="picker-row"]').count(), totalTracks);
+  for (let i = 0; i < 3; i++) {
+    await page.locator('[data-testid="picker-row"]').nth(i).click();
+    await page.waitForTimeout(80);
+  }
+  assert.equal(await page.locator('[data-testid="picker-row"].selected').count(), 3);
+  await page.locator('[data-testid="picker-done"]').click();
+  await page.locator('[data-testid="track-picker"]').waitFor({ state: 'detached' });
+  const picked = await playlistTitlesLocator();
+  assert.equal(picked.length, 3);
+
+  // Move the second track above the first one.
+  await page.locator('[data-testid="playlist-tracks"] .m-track').nth(1).locator('.m-track-more').click();
+  await page.locator('[data-testid="action-sheet"] .m-sheet').waitFor();
+  await page.locator('.m-sheet-item', { hasText: 'Переместить выше' }).click();
+  await page.locator('[data-testid="action-sheet"]').waitFor({ state: 'detached' });
+  await page.waitForFunction(
+    (expected) =>
+      JSON.stringify(
+        [...document.querySelectorAll('[data-testid="playlist-tracks"] .m-track-title')].map((el) =>
+          el.textContent?.trim()
+        )
+      ) === JSON.stringify(expected),
+    [picked[1], picked[0], picked[2]],
+    { timeout: 5000 }
+  );
+
+  // Remove the third track from the playlist.
+  await page.locator('[data-testid="playlist-tracks"] .m-track').nth(2).locator('.m-track-more').click();
+  await page.locator('[data-testid="action-sheet"] .m-sheet').waitFor();
+  await page.locator('.m-sheet-item', { hasText: 'Убрать из плейлиста' }).click();
+  await page.locator('[data-testid="action-sheet"]').waitFor({ state: 'detached' });
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-testid="playlist-tracks"] .m-track').length === 2,
+    null,
+    { timeout: 5000 }
+  );
+
+  // Add another library track to the existing playlist through the action sheet.
+  const unusedTitle = titles.find((title) => !picked.includes(title));
+  assert.ok(unusedTitle, 'test needs a library track outside the playlist');
+  const unusedIndex = titles.indexOf(unusedTitle);
+  await page.locator('[data-testid="tab-library"]').click();
+  await page.waitForSelector('[data-testid="library-screen"]');
+  await page.locator('[data-testid="library-tracks"] .m-track').nth(unusedIndex).locator('.m-track-more').click();
+  await page.locator('.m-sheet-item', { hasText: 'Добавить в плейлист' }).click();
+  await page.locator('[data-testid="add-to-playlist-sheet"]').waitFor();
+  await page.locator('[data-testid="add-to-playlist-sheet"] .m-pl-pick-row:not([disabled])').first().click();
+  await page.locator('[data-testid="add-to-playlist-sheet"]').waitFor({ state: 'detached' });
+  await page.locator('.m-toast', { hasText: 'Добавлено в плейлист «Для дороги»' }).waitFor({ timeout: 5000 });
+
+  // The same track -> Add to playlist -> create a new playlist with the pending track.
+  await page.locator('[data-testid="library-tracks"] .m-track').nth(unusedIndex).locator('.m-track-more').click();
+  await page.locator('.m-sheet-item', { hasText: 'Добавить в плейлист' }).click();
+  await page.locator('[data-testid="add-to-playlist-sheet"]').waitFor();
+  await page.locator('[data-testid="new-playlist-from-track"]').click();
+  await page.locator('[data-testid="playlist-editor"]').waitFor();
+  await page.locator('[data-testid="playlist-name-input"]').fill('В машину');
+  await page.locator('[data-testid="playlist-save"]').click();
+  await page.locator('[data-testid="playlist-editor"]').waitFor({ state: 'detached' });
+  await page.locator('.m-toast', { hasText: 'Трек добавлен в новый плейлист «В машину»' }).waitFor({ timeout: 5000 });
+
+  await page.locator('[data-testid="tab-playlists"]').click();
+  await page.waitForSelector('[data-testid="playlists-screen"]');
+  assert.equal(await page.locator('[data-testid="playlists-list"] .m-pl-row').count(), 2);
+  const listTexts = await page.locator('[data-testid="playlists-list"] .m-pl-row').allInnerTexts();
+  assert.ok(listTexts.some((text) => text.includes('Для дороги')) && listTexts.some((text) => text.includes('В машину')));
+
+  await page.locator('[data-testid="playlists-list"] .m-pl-row', { hasText: 'Для дороги' }).click();
+  await page.locator('[data-testid="playlist-detail"]').waitFor();
+  const expectedPlaylistOrder = [picked[1], picked[0], unusedTitle];
+  assert.deepEqual(await playlistTitlesLocator(), expectedPlaylistOrder);
+
+  await page.locator('[data-testid="playlist-rename"]').click();
+  await page.locator('[data-testid="playlist-editor"]').waitFor();
+  assert.equal(await page.locator('[data-testid="playlist-name-input"]').inputValue(), 'Для дороги');
+  await page.locator('[data-testid="playlist-name-input"]').fill('Для дороги 2');
+  await page.locator('[data-testid="playlist-save"]').click();
+  await page.locator('[data-testid="playlist-editor"]').waitFor({ state: 'detached' });
+  await page.locator('[data-testid="playlist-title"]', { hasText: 'Для дороги 2' }).waitFor();
+
+  step('Пауза и холодный перезапуск: лайк, очередь, плейлисты и текущий трек сохраняются');
   await page.locator('[data-testid="mini-play"]').click();
   await page.locator('[data-testid="mini-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
   const titleBeforeRestart = await page.locator('.m-mini-title').innerText();
@@ -301,6 +408,25 @@ try {
   await page.locator('[data-testid="tab-library"]').click();
   assert.equal(await page.locator('[data-testid="library-tracks"] .m-track').count(), totalTracks);
 
+  await page.locator('[data-testid="tab-playlists"]').click();
+  await page.waitForSelector('[data-testid="playlists-screen"]');
+  assert.equal(await page.locator('[data-testid="playlists-list"] .m-pl-row').count(), 2, 'playlists must survive cold restart');
+  await page.locator('[data-testid="playlists-list"] .m-pl-row', { hasText: 'Для дороги 2' }).click();
+  await page.locator('[data-testid="playlist-detail"]').waitFor();
+  assert.deepEqual(await playlistTitlesLocator(), expectedPlaylistOrder, 'playlist order must survive cold restart');
+  await page.locator('[data-testid="playlist-back"]').click();
+  await page.waitForSelector('[data-testid="playlists-screen"]');
+
+  // Delete the second playlist through the confirmation sheet.
+  await page.locator('[data-testid="playlists-list"] .m-pl-row', { hasText: 'В машину' }).click();
+  await page.locator('[data-testid="playlist-detail"]').waitFor();
+  await page.locator('[data-testid="playlist-delete"]').click();
+  await page.locator('[data-testid="confirm-delete"]').waitFor();
+  await page.locator('[data-testid="confirm-delete-button"]').click();
+  await page.waitForSelector('[data-testid="playlists-screen"]');
+  assert.equal(await page.locator('[data-testid="playlists-list"] .m-pl-row').count(), 1);
+  assert.ok(!(await page.locator('[data-testid="playlists-list"]').innerText()).includes('В машину'));
+
   await page.locator('.m-mini-info').click();
   await page.locator('[data-testid="now-playing"]').waitFor();
   assert.equal(await page.locator('.m-np-title').innerText(), titleBeforeRestart);
@@ -316,7 +442,7 @@ try {
   await page.locator('[data-testid="np-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
   await page.locator('.m-np-top-btn').first().click();
 
-  step('Системная кнопка «Назад»: закрывает «Сейчас играет», затем возвращает на главную');
+  step('Системная кнопка «Назад»: закрывает «Сейчас играет» и плейлист, затем возвращает на главную');
   await page.locator('[data-testid="tab-library"]').click();
   await page.waitForSelector('[data-testid="library-screen"]');
   await page.locator('.m-mini-info').click();
@@ -327,6 +453,13 @@ try {
     await page.locator('[data-testid="tab-library"]').evaluate((el) => el.classList.contains('active')),
     'closing Now Playing with Back should keep the current tab'
   );
+  await page.locator('[data-testid="tab-playlists"]').click();
+  await page.waitForSelector('[data-testid="playlists-screen"]');
+  await page.locator('[data-testid="playlists-list"] .m-pl-row').first().click();
+  await page.locator('[data-testid="playlist-detail"]').waitFor();
+  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+  await page.waitForSelector('[data-testid="playlists-screen"]', { timeout: 5000 });
+  assert.equal(await page.locator('[data-testid="playlist-detail"]').count(), 0, 'Back should close playlist detail');
   adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
   await page.locator('[data-testid="tab-home"].active').waitFor({ timeout: 5000 });
 

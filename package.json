@@ -38,8 +38,8 @@
     "dist": "pnpm build && electron-builder --win nsis --x64",
     "build:mobile": "vite build --config vite.mobile.config.ts",
     "android:sync": "pnpm build:mobile && cap sync android",
-    "android:apk": "pnpm android:sync && cd android && gradlew.bat assembleDebug",
-    "android:apk:release": "pnpm android:sync && cd android && gradlew.bat assembleRelease",
+    "android:apk": "pnpm android:sync && cd android && .\\gradlew.bat assembleDebug",
+    "android:apk:release": "pnpm android:sync && cd android && .\\gradlew.bat assembleRelease",
     "test:android": "node tests/android-e2e.mjs"
   },
   "dependencies": {

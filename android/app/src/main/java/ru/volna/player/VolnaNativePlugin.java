@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -29,9 +30,13 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import com.google.common.util.concurrent.ListenableFuture;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
@@ -269,9 +274,69 @@ public class VolnaNativePlugin extends Plugin {
         );
     }
 
+    /** Detects the embedded image format by magic bytes; returns null for unsupported data. */
+    private static String detectImageExtension(byte[] data) {
+        if (data == null || data.length < 3) return null;
+        int b0 = data[0] & 0xFF;
+        int b1 = data[1] & 0xFF;
+        int b2 = data[2] & 0xFF;
+        if (b0 == 0xFF && b1 == 0xD8) return "jpg";
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E) return "png";
+        if (data.length >= 12 && b0 == 'R' && b1 == 'I' && b2 == 'F' && data[8] == 'W' && data[9] == 'E') return "webp";
+        if (b0 == 'G' && b1 == 'I' && b2 == 'F') return "gif";
+        return null;
+    }
+
+    /**
+     * Extracts embedded cover art with MediaMetadataRetriever and caches it in
+     * cacheDir/covers. Returns an empty string when the file has no artwork.
+     */
+    private String extractEmbeddedCover(
+        Context context,
+        File coversDir,
+        Uri uri,
+        long id,
+        long dateModified,
+        Set<String> usedCovers
+    ) {
+        String base = "cover_" + id + "_" + dateModified;
+        String[] extensions = { "jpg", "png", "webp", "gif" };
+        for (String ext : extensions) {
+            File existing = new File(coversDir, base + "." + ext);
+            if (existing.exists() && existing.length() > 0) {
+                usedCovers.add(existing.getName());
+                return existing.getAbsolutePath();
+            }
+        }
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(context, uri);
+            byte[] art = retriever.getEmbeddedPicture();
+            if (art == null || art.length == 0) return "";
+            String ext = detectImageExtension(art);
+            if (ext == null) return "";
+            File target = new File(coversDir, base + "." + ext);
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(art);
+            }
+            usedCovers.add(target.getName());
+            return target.getAbsolutePath();
+        } catch (Exception e) {
+            return "";
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private JSArray queryAudioRows() {
         Context context = getContext();
         ContentResolver resolver = context.getContentResolver();
+        File coversDir = new File(context.getCacheDir(), "covers");
+        if (!coversDir.exists()) coversDir.mkdirs();
+        Set<String> usedCovers = new HashSet<>();
         Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
         String[] projection = {
             MediaStore.Audio.Media._ID,
@@ -316,8 +381,11 @@ public class VolnaNativePlugin extends Plugin {
                 long id = cursor.getLong(idxId);
                 long durationMs = cursor.getLong(idxDuration);
                 if (durationMs < 30000) continue;
+                long dateModified = cursor.isNull(idxModified) ? 0 : cursor.getLong(idxModified);
 
                 Uri contentUri = ContentUris.withAppendedId(collection, id);
+                String coverPath = extractEmbeddedCover(context, coversDir, contentUri, id, dateModified, usedCovers);
+
                 JSObject row = new JSObject();
                 row.put("mediaId", id);
                 row.put("uri", contentUri.toString());
@@ -329,9 +397,22 @@ public class VolnaNativePlugin extends Plugin {
                 row.put("trackNo", cursor.isNull(idxTrack) ? 0 : cursor.getInt(idxTrack));
                 row.put("year", cursor.isNull(idxYear) ? 0 : cursor.getInt(idxYear));
                 row.put("dateAdded", cursor.isNull(idxAdded) ? 0 : cursor.getLong(idxAdded));
-                row.put("dateModified", cursor.isNull(idxModified) ? 0 : cursor.getLong(idxModified));
+                row.put("dateModified", dateModified);
                 row.put("size", cursor.isNull(idxSize) ? 0 : cursor.getLong(idxSize));
+                row.put("relativePath", relativePath);
+                row.put("coverPath", coverPath);
                 rows.put(row);
+            }
+        }
+
+        // Drop cover thumbnails for files that are no longer in the library.
+        File[] cached = coversDir.listFiles();
+        if (cached != null) {
+            for (File file : cached) {
+                if (file.isFile() && !usedCovers.contains(file.getName())) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
             }
         }
         return rows;
