@@ -3,7 +3,8 @@ import { buildLibrary, deriveTrackMeta, normalizeKey } from '@shared/library';
 import type { Album, Artist, Track } from '@shared/types';
 
 export interface NativeAudioRow {
-  mediaId: number;
+  /** MediaStore id or `saf_<hash>` for files from user-selected folders. */
+  mediaId: string;
   uri: string;
   displayName: string;
   title: string;
@@ -49,12 +50,25 @@ export interface NativePositionState {
   ended: boolean;
 }
 
+export interface NativePickedFolder {
+  cancelled: boolean;
+  uri?: string;
+  name?: string;
+}
+
+export type NativeLibraryMode = 'device' | 'folders';
+
 export interface VolnaNativePlugin {
   hasAudioPermission(): Promise<{ granted: boolean }>;
   requestAudioPermission(): Promise<{ granted: boolean }>;
   requestNotificationPermission(): Promise<{ granted: boolean }>;
   openAppSettings(): Promise<void>;
-  scanLibrary(): Promise<{ tracks: NativeAudioRow[] }>;
+  scanLibrary(options?: {
+    mode?: NativeLibraryMode;
+    treeUris?: string[];
+  }): Promise<{ tracks: NativeAudioRow[] }>;
+  pickFolder(): Promise<NativePickedFolder>;
+  releaseFolder(options: { uri: string }): Promise<void>;
   loadState(): Promise<{ json: string }>;
   saveState(options: { json: string }): Promise<void>;
   setQueue(options: {
@@ -130,8 +144,9 @@ export function buildMobileLibrary(rows: NativeAudioRow[]): MobileLibrary {
   let validInputs = 0;
 
   for (const row of rows) {
-    if (!row || !row.uri || !Number.isFinite(row.mediaId)) continue;
-    const fileName = row.displayName || `track_${row.mediaId}`;
+    const mediaId = typeof row?.mediaId === 'string' ? row.mediaId : String(row?.mediaId ?? '');
+    if (!row || !row.uri || !mediaId) continue;
+    const fileName = row.displayName || `track_${mediaId}`;
     const durationSeconds = Math.max(0, (row.durationMs || 0) / 1000);
     if (durationSeconds <= 0) continue;
 
@@ -147,7 +162,7 @@ export function buildMobileLibrary(rows: NativeAudioRow[]): MobileLibrary {
     const coverPath = (row.coverPath ?? '').trim();
     const candidate: Candidate = {
       row,
-      id: `tr_${row.mediaId}`,
+      id: `tr_${mediaId}`,
       fileName,
       meta,
       durationSeconds,

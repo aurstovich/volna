@@ -26,6 +26,12 @@ import {
 export type MobileTab = 'home' | 'library' | 'search' | 'playlists' | 'liked';
 export type MobileSortKey = 'title' | 'artist' | 'added';
 export type PermissionPhase = 'checking' | 'granted' | 'denied';
+export type LibrarySource = 'device' | 'folders';
+
+export interface MobileFolder {
+  uri: string;
+  name: string;
+}
 
 export interface MobileToast {
   id: number;
@@ -43,8 +49,14 @@ export interface PlaylistEditorState {
 export interface MobileState {
   starting: boolean;
   permission: PermissionPhase;
+  /** Whether READ_MEDIA_AUDIO is granted; folder-only mode can work without it. */
+  audioPermission: boolean;
   ready: boolean;
   scanError: string | null;
+
+  folders: MobileFolder[];
+  librarySource: LibrarySource;
+  foldersSheetOpen: boolean;
 
   tracks: Track[];
   albums: Album[];
@@ -62,6 +74,7 @@ export interface MobileState {
   likes: string[];
   queue: QueueState;
   playlists: Playlist[];
+  recentlyPlayed: string[];
   isPlaying: boolean;
   positionMs: number;
   durationMs: number;
@@ -83,8 +96,14 @@ export interface MobileState {
 
   init: () => Promise<void>;
   requestPermission: () => Promise<void>;
+  enterFolderModeWithPicker: () => Promise<void>;
   handleAppResume: () => Promise<void>;
   scanLibrary: () => Promise<void>;
+  openFoldersSheet: () => void;
+  closeFoldersSheet: () => void;
+  pickAndAddFolder: () => Promise<boolean>;
+  removeFolder: (uri: string) => Promise<void>;
+  selectLibrarySource: (source: LibrarySource) => Promise<void>;
 
   setTab: (tab: MobileTab) => void;
   setSortKey: (sortKey: MobileSortKey) => void;
@@ -232,18 +251,52 @@ function normalizeLoadedPlaylists(raw: unknown): Playlist[] {
 }
 
 interface PersistedMobileState {
-  version: 1;
+  version: 2;
   likes: string[];
   queue: QueueState;
   playlists: Playlist[];
+  recentlyPlayed: string[];
+  folders: MobileFolder[];
+  librarySource: LibrarySource;
+}
+
+function normalizeFolders(raw: unknown): MobileFolder[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: MobileFolder[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    if (typeof item.uri !== 'string' || !item.uri || seen.has(item.uri)) continue;
+    seen.add(item.uri);
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : 'Папка';
+    result.push({ uri: item.uri, name });
+  }
+  return result;
+}
+
+function normalizeRecent(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== 'string' || !value || seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+    if (result.length >= 40) break;
+  }
+  return result;
 }
 
 function parsePersisted(json: string): PersistedMobileState {
   const fallback: PersistedMobileState = {
-    version: 1,
+    version: 2,
     likes: [],
     queue: createEmptyQueue(),
-    playlists: []
+    playlists: [],
+    recentlyPlayed: [],
+    folders: [],
+    librarySource: 'device'
   };
   if (!json) return fallback;
   try {
@@ -264,7 +317,16 @@ function parsePersisted(json: string): PersistedMobileState {
       const repeat = rawQueue.repeat === 'all' || rawQueue.repeat === 'one' ? rawQueue.repeat : 'off';
       queue = { items, order, pos, shuffle: Boolean(rawQueue.shuffle), repeat };
     }
-    return { version: 1, likes, queue, playlists: normalizeLoadedPlaylists(raw.playlists) };
+    const folders = normalizeFolders(raw.folders);
+    return {
+      version: 2,
+      likes,
+      queue,
+      playlists: normalizeLoadedPlaylists(raw.playlists),
+      recentlyPlayed: normalizeRecent(raw.recentlyPlayed),
+      folders,
+      librarySource: raw.librarySource === 'folders' ? 'folders' : 'device'
+    };
   } catch {
     return fallback;
   }
@@ -278,14 +340,20 @@ let persistedLoaded = false;
 let listenerAttached = false;
 let pollSuppressedUntil = 0;
 
-type PersistableState = Pick<MobileState, 'likes' | 'queue' | 'playlists'>;
+type PersistableState = Pick<
+  MobileState,
+  'likes' | 'queue' | 'playlists' | 'recentlyPlayed' | 'folders' | 'librarySource'
+>;
 
 function persistNow(state: PersistableState): void {
   const payload: PersistedMobileState = {
-    version: 1,
+    version: 2,
     likes: state.likes,
     queue: state.queue,
-    playlists: state.playlists
+    playlists: state.playlists,
+    recentlyPlayed: state.recentlyPlayed,
+    folders: state.folders,
+    librarySource: state.librarySource
   };
   void VolnaNative.saveState({ json: JSON.stringify(payload) }).catch(() => undefined);
 }
@@ -314,6 +382,36 @@ export const useMobileStore = create<MobileState>((set, get) => {
     toastTimer = window.setTimeout(() => {
       if (get().toast?.id === id) set({ toast: null });
     }, 2600);
+  };
+
+  /** Moves a track to the front of "Недавно слушали" (persisted, max 40). */
+  const notePlayed = (trackId: string | null | undefined): void => {
+    if (!trackId) return;
+    const state = get();
+    if (!state.tracksById[trackId]) return;
+    if (state.recentlyPlayed[0] === trackId) return;
+    const recentlyPlayed = [trackId, ...state.recentlyPlayed.filter((id) => id !== trackId)].slice(0, 40);
+    set({ recentlyPlayed });
+    schedulePersist();
+  };
+
+  const ensurePersistedLoaded = async (): Promise<void> => {
+    if (persistedLoaded) return;
+    persistedLoaded = true;
+    try {
+      const stored = await VolnaNative.loadState();
+      const parsed = parsePersisted(stored.json ?? '');
+      set({
+        likes: parsed.likes,
+        queue: parsed.queue,
+        playlists: parsed.playlists,
+        recentlyPlayed: parsed.recentlyPlayed,
+        folders: parsed.folders,
+        librarySource: parsed.librarySource
+      });
+    } catch {
+      // start with an empty profile
+    }
   };
 
   const nativeItemsForQueue = (queue: QueueState): NativePlaybackItem[] => {
@@ -358,6 +456,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       ...(holdOptimisticPosition ? {} : { positionMs })
     });
     if (queue !== state.queue) schedulePersist();
+    if (native.isPlaying) notePlayed(currentTrackId(queue));
   };
 
   const syncQueue = async (queue: QueueState, autoplay: boolean, positionMs = 0): Promise<void> => {
@@ -416,6 +515,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       positionMs: autoplay ? 0 : positionMs,
       durationMs: track ? Math.round(track.duration * 1000) : 0
     });
+    if (autoplay) notePlayed(currentId);
     void syncQueue(queue, autoplay, positionMs);
   };
 
@@ -430,24 +530,20 @@ export const useMobileStore = create<MobileState>((set, get) => {
   };
 
   const loadLibrary = async (): Promise<MobileLibrary> => {
-    const result = await VolnaNative.scanLibrary();
+    const state = get();
+    const foldersMode = state.librarySource === 'folders';
+    const result = await VolnaNative.scanLibrary(
+      foldersMode
+        ? { mode: 'folders', treeUris: state.folders.map((folder) => folder.uri) }
+        : { mode: 'device', treeUris: [] }
+    );
     return buildMobileLibrary(result.tracks ?? []);
   };
 
   const bootstrapAfterPermission = async (): Promise<void> => {
     set({ permission: 'granted' });
     registerNativeListener();
-
-    if (!persistedLoaded) {
-      persistedLoaded = true;
-      try {
-        const stored = await VolnaNative.loadState();
-        const parsed = parsePersisted(stored.json ?? '');
-        set({ likes: parsed.likes, queue: parsed.queue, playlists: parsed.playlists });
-      } catch {
-        // start with an empty profile
-      }
-    }
+    await ensurePersistedLoaded();
 
     const lib = await loadLibrary();
     const maps = buildMaps(lib.tracks, lib.albums, lib.artists);
@@ -455,6 +551,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     const likes = get().likes.filter((id) => validIds.has(id));
     const queue = sanitizeQueue(get().queue, validIds);
     const playlists = sanitizePlaylists(get().playlists, validIds);
+    const recentlyPlayed = get().recentlyPlayed.filter((id) => validIds.has(id)).slice(0, 40);
 
     set({
       tracks: lib.tracks,
@@ -468,7 +565,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
       scannedAt: lib.scannedAt,
       likes,
       queue,
-      playlists
+      playlists,
+      recentlyPlayed
     });
     schedulePersist();
 
@@ -504,6 +602,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         durationMs
       });
       schedulePersist();
+      if (native.isPlaying) notePlayed(currentId);
     } else if (queue.pos >= 0 && currentTrackId(queue)) {
       const currentId = currentTrackId(queue)!;
       const track = get().tracksById[currentId];
@@ -519,8 +618,13 @@ export const useMobileStore = create<MobileState>((set, get) => {
   return {
     starting: false,
     permission: 'checking',
+    audioPermission: false,
     ready: false,
     scanError: null,
+
+    folders: [],
+    librarySource: 'device',
+    foldersSheetOpen: false,
 
     tracks: [],
     albums: [],
@@ -538,6 +642,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     likes: [],
     queue: createEmptyQueue(),
     playlists: [],
+    recentlyPlayed: [],
     isPlaying: false,
     positionMs: 0,
     durationMs: 0,
@@ -558,17 +663,37 @@ export const useMobileStore = create<MobileState>((set, get) => {
     toast: null,
 
     async init() {
-      await get().requestPermission();
+      if (get().ready || get().starting) return;
+      set({ starting: true, scanError: null });
+      try {
+        await ensurePersistedLoaded();
+        let granted = (await VolnaNative.hasAudioPermission()).granted;
+        set({ audioPermission: granted });
+        const state = get();
+        const folderModeReady = state.librarySource === 'folders' && state.folders.length > 0;
+        if (!granted && !folderModeReady) {
+          set({ starting: false, permission: 'denied' });
+          return;
+        }
+        set({ permission: 'granted' });
+        void VolnaNative.requestNotificationPermission().catch(() => undefined);
+        await bootstrapAfterPermission();
+      } catch (error) {
+        console.error('[volna-mobile] bootstrap failed', error);
+        set({ starting: false, scanError: errorMessage(error) });
+      }
     },
 
     async requestPermission() {
       if (get().ready || get().starting) return;
       set({ starting: true, scanError: null });
       try {
+        await ensurePersistedLoaded();
         let granted = (await VolnaNative.hasAudioPermission()).granted;
         if (!granted) {
           granted = (await VolnaNative.requestAudioPermission()).granted;
         }
+        set({ audioPermission: granted });
         if (!granted) {
           set({ starting: false, permission: 'denied' });
           return;
@@ -582,6 +707,29 @@ export const useMobileStore = create<MobileState>((set, get) => {
       }
     },
 
+    async enterFolderModeWithPicker() {
+      if (get().ready || get().starting) return;
+      set({ starting: true, scanError: null });
+      try {
+        await ensurePersistedLoaded();
+        const picked = await VolnaNative.pickFolder();
+        if (picked.cancelled || !picked.uri) {
+          set({ starting: false, permission: 'denied' });
+          return;
+        }
+        const folder: MobileFolder = { uri: picked.uri, name: (picked.name ?? '').trim() || 'Папка' };
+        const existing = get().folders.filter((item) => item.uri !== folder.uri);
+        set({ folders: [...existing, folder], librarySource: 'folders' });
+        flushMobilePersist();
+        set({ permission: 'granted' });
+        void VolnaNative.requestNotificationPermission().catch(() => undefined);
+        await bootstrapAfterPermission();
+      } catch (error) {
+        console.error('[volna-mobile] folder mode failed', error);
+        set({ starting: false, permission: 'checking', scanError: errorMessage(error) });
+      }
+    },
+
     async handleAppResume() {
       const state = get();
       if (!state.ready) {
@@ -589,7 +737,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         try {
           const check = await VolnaNative.hasAudioPermission();
           if (check.granted) {
-            set({ starting: true, permission: 'granted', scanError: null });
+            set({ audioPermission: true, starting: true, permission: 'granted', scanError: null });
             void VolnaNative.requestNotificationPermission().catch(() => undefined);
             await bootstrapAfterPermission();
           }
@@ -615,6 +763,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         const likes = prev.likes.filter((id) => validIds.has(id));
         const queue = sanitizeQueue(prev.queue, validIds);
         const playlists = sanitizePlaylists(prev.playlists, validIds);
+        const recentlyPlayed = prev.recentlyPlayed.filter((id) => validIds.has(id)).slice(0, 40);
         const queueChanged = !queueEquals(prev.queue, queue);
         const prevCurrent = currentTrackId(prev.queue);
         const nextCurrent = currentTrackId(queue);
@@ -633,6 +782,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
           likes,
           queue,
           playlists,
+          recentlyPlayed,
           scanning: false
         });
         schedulePersist();
@@ -657,7 +807,11 @@ export const useMobileStore = create<MobileState>((set, get) => {
         const mod100 = count % 100;
         const word =
           mod100 > 10 && mod100 < 20 ? forms[2] : mod10 === 1 ? forms[0] : mod10 > 1 && mod10 < 5 ? forms[1] : forms[2];
-        notify(`Библиотека обновлена: ${count} ${word}`, 'success');
+        if (count === 0 && prev.librarySource === 'folders') {
+          notify('В выбранных папках не нашлось музыки', 'info');
+        } else {
+          notify(`Библиотека обновлена: ${count} ${word}`, 'success');
+        }
       } catch (error) {
         console.error('[volna-mobile] scanLibrary failed', error);
         set({ scanning: false });
@@ -665,8 +819,96 @@ export const useMobileStore = create<MobileState>((set, get) => {
       }
     },
 
+    openFoldersSheet() {
+      set({ foldersSheetOpen: true, actionTrackId: null, actionPlaylistId: null });
+    },
+    closeFoldersSheet() {
+      set({ foldersSheetOpen: false });
+    },
+
+    async pickAndAddFolder() {
+      const state = get();
+      if (!state.ready || state.scanning) return false;
+      try {
+        const picked = await VolnaNative.pickFolder();
+        if (picked.cancelled || !picked.uri) return false;
+        const folder: MobileFolder = { uri: picked.uri, name: (picked.name ?? '').trim() || 'Папка' };
+        const current = get();
+        const already = current.folders.some((item) => item.uri === folder.uri);
+        if (already && current.librarySource === 'folders') {
+          set({ foldersSheetOpen: false });
+          get().notify(`Папка «${folder.name}» уже подключена`, 'info');
+          return false;
+        }
+        const folders = already ? current.folders : [...current.folders, folder];
+        set({ folders, librarySource: 'folders', foldersSheetOpen: false });
+        flushMobilePersist();
+        await get().scanLibrary();
+        return true;
+      } catch (error) {
+        console.error('[volna-mobile] pickAndAddFolder failed', error);
+        get().notify('Не удалось открыть выбор папки', 'error');
+        return false;
+      }
+    },
+
+    async removeFolder(uri) {
+      const state = get();
+      if (state.scanning) return;
+      const folder = state.folders.find((item) => item.uri === uri);
+      if (!folder) return;
+      const folders = state.folders.filter((item) => item.uri !== uri);
+      set({ folders });
+      schedulePersist();
+      void VolnaNative.releaseFolder({ uri }).catch(() => undefined);
+      get().notify(`Папка «${folder.name}» убрана`, 'info');
+      if (state.librarySource === 'folders') await get().scanLibrary();
+    },
+
+    async selectLibrarySource(source) {
+      const state = get();
+      if (!state.ready || state.scanning) return;
+      if (source === 'device') {
+        if (!state.audioPermission) {
+          let granted = false;
+          try {
+            let check = (await VolnaNative.hasAudioPermission()).granted;
+            if (!check) check = (await VolnaNative.requestAudioPermission()).granted;
+            granted = check;
+          } catch {
+            granted = false;
+          }
+          set({ audioPermission: granted });
+          if (!granted) {
+            get().notify('Разрешите доступ к музыке в настройках или выберите папки', 'error');
+            return;
+          }
+          void VolnaNative.requestNotificationPermission().catch(() => undefined);
+        }
+        if (get().librarySource === 'device') {
+          set({ foldersSheetOpen: false });
+          return;
+        }
+        set({ librarySource: 'device', foldersSheetOpen: false });
+        flushMobilePersist();
+        await get().scanLibrary();
+        return;
+      }
+      if (get().folders.length === 0) {
+        await get().pickAndAddFolder();
+        return;
+      }
+      if (get().librarySource === 'folders') {
+        set({ foldersSheetOpen: false });
+        return;
+      }
+      set({ librarySource: 'folders', foldersSheetOpen: false });
+      flushMobilePersist();
+      await get().scanLibrary();
+    },
+
     setTab(tab) {
-      set({ tab, selectedPlaylistId: null, actionTrackId: null, actionPlaylistId: null });
+      set({ tab, selectedPlaylistId: null, actionTrackId: null, actionPlaylistId: null, foldersSheetOpen: false });
     },
     setSortKey(sortKey) {
       set({ sortKey });
@@ -850,6 +1092,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       const order = playOrderIds(queue);
       commitQueue(nextQueue);
       set({ isPlaying: true, positionMs: 0 });
+      notePlayed(currentTrackId(nextQueue));
       void (async () => {
         try {
           const native = await VolnaNative.getPlaybackState();
@@ -882,6 +1125,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         return;
       }
       set({ isPlaying: true });
+      notePlayed(currentId);
       const order = playOrderIds(state.queue);
       void (async () => {
         try {
@@ -911,6 +1155,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         positionMs: 0,
         durationMs: nextTrackItem ? Math.round(nextTrackItem.duration * 1000) : 0
       });
+      notePlayed(currentTrackId(nextQueue));
       void (async () => {
         try {
           const native = await VolnaNative.getPlaybackState();
@@ -947,6 +1192,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         positionMs: 0,
         durationMs: nextTrackItem ? Math.round(nextTrackItem.duration * 1000) : 0
       });
+      notePlayed(currentTrackId(nextQueue));
       void (async () => {
         try {
           const native = await VolnaNative.getPlaybackState();

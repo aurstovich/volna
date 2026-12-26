@@ -16,6 +16,7 @@ const PKG = 'ru.volna.player';
 const ACTIVITY = `${PKG}/.MainActivity`;
 const CDP_PORT = 9223;
 const ADB = process.env.ADB || 'adb';
+const SAF_FOLDER = process.env.ANDROID_E2E_SAF_FOLDER || '';
 
 function resolveSerial() {
   if (process.env.ANDROID_SERIAL) return process.env.ANDROID_SERIAL;
@@ -34,6 +35,95 @@ const SERIAL = resolveSerial();
 
 function adb(...args) {
   return execFileSync(ADB, ['-s', SERIAL, ...args], { encoding: 'utf8' }).trim();
+}
+
+function topActivityLine() {
+  const dump = adb('shell', 'dumpsys', 'activity', 'activities');
+  return (
+    dump
+      .split(/\r?\n/)
+      .find((line) => line.includes('topResumedActivity=') || line.includes('mResumedActivity:')) ?? ''
+  );
+}
+
+/** Parses the current Android UI hierarchy (uiautomator) into flat nodes. */
+function uiNodes() {
+  adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
+  const xml = adb('shell', 'cat', '/sdcard/ui.xml');
+  const nodes = [];
+  for (const match of xml.matchAll(/<node\b[^>]*>/g)) {
+    const tag = match[0];
+    const attr = (name) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? '';
+    const boundsMatch = attr('bounds').match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
+    if (!boundsMatch) continue;
+    const [x1, y1, x2, y2] = boundsMatch.slice(1).map(Number);
+    if (x2 <= x1 || y2 <= y1) continue;
+    nodes.push({
+      text: attr('text'),
+      id: attr('resource-id').split('/').pop(),
+      clickable: attr('clickable') === 'true',
+      x1,
+      y1,
+      x2,
+      y2,
+      cx: Math.round((x1 + x2) / 2),
+      cy: Math.round((y1 + y2) / 2)
+    });
+  }
+  return nodes;
+}
+
+function tapUiNode(node) {
+  adb('shell', 'input', 'tap', String(node.cx), String(node.cy));
+}
+
+/** Drives Android's DocumentsUI picker to select a top-level folder by name. */
+async function selectSafFolder(folderName) {
+  let nodes = uiNodes();
+  const crumb = nodes.find((node) => node.id === 'breadcrumb_text');
+  assert.ok(crumb, 'folder picker breadcrumb not found');
+  tapUiNode(crumb);
+  await sleep(800);
+
+  let tile = null;
+  for (let attempt = 0; attempt < 3 && !tile; attempt++) {
+    nodes = uiNodes();
+    tile = nodes.find((node) => node.id === 'title' && node.text === folderName);
+    if (!tile) {
+      adb('shell', 'input', 'swipe', '360', '1200', '360', '800', '200');
+      await sleep(500);
+    }
+  }
+  assert.ok(tile, `folder «${folderName}» not found in DocumentsUI`);
+  tapUiNode(tile);
+  await sleep(900);
+
+  nodes = uiNodes();
+  const useButton = nodes.find(
+    (node) =>
+      node.id === 'button1' && node.clickable && /ИСПОЛЬЗОВАТЬ|USE THIS FOLDER|ВЫБРАТЬ|SELECT/i.test(node.text)
+  );
+  assert.ok(
+    useButton,
+    `"Use this folder" button not found: ${nodes
+      .filter((node) => node.clickable)
+      .map((node) => node.text)
+      .join(', ')}`
+  );
+  tapUiNode(useButton);
+  await sleep(1100);
+
+  nodes = uiNodes();
+  const allow = nodes.find((node) => node.clickable && /^(РАЗРЕШИТЬ|ALLOW|Разрешить|Allow)$/.test(node.text));
+  if (allow) {
+    tapUiNode(allow);
+    await sleep(900);
+  }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (topActivityLine().includes(PKG)) return;
+    await sleep(250);
+  }
+  throw new Error('App did not return to foreground after picking a folder');
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -329,6 +419,51 @@ try {
     { timeout: 5000 }
   );
 
+  // Drag the first track down to the third position with a touch gesture on the handle.
+  const dragHandleBox = await page
+    .locator('[data-testid="playlist-tracks"] .m-track')
+    .nth(0)
+    .locator('[data-testid="drag-handle"]')
+    .boundingBox();
+  const dragTargetBox = await page.locator('[data-testid="playlist-tracks"] .m-track').nth(2).boundingBox();
+  assert.ok(dragHandleBox && dragTargetBox, 'drag handle and target row must be visible');
+  const dragCdp = await page.context().newCDPSession(page);
+  const dragStart = {
+    x: dragHandleBox.x + dragHandleBox.width / 2,
+    y: dragHandleBox.y + dragHandleBox.height / 2
+  };
+  const dragEndY = dragTargetBox.y + dragTargetBox.height / 2;
+  await dragCdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: dragStart.x, y: dragStart.y }]
+  });
+  for (let i = 1; i <= 12; i++) {
+    const t = i / 12;
+    await dragCdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: dragStart.x, y: dragStart.y + (dragEndY - dragStart.y) * t }]
+    });
+    await sleep(35);
+    if (i === 9) {
+      assert.equal(await page.locator('.m-drag-ghost').count(), 1, 'drag ghost should follow the finger');
+    }
+  }
+  await dragCdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await dragCdp.detach().catch(() => {});
+  const draggedOrder = [picked[0], picked[2], picked[1]];
+  await page.waitForFunction(
+    (expected) =>
+      JSON.stringify(
+        [...document.querySelectorAll('[data-testid="playlist-tracks"] .m-track-title')].map((el) =>
+          el.textContent?.trim()
+        )
+      ) === JSON.stringify(expected),
+    draggedOrder,
+    { timeout: 5000 }
+  );
+  assert.equal(await page.locator('.m-drag-ghost').count(), 0, 'drag ghost must disappear after drop');
+  console.log('   drag 0 -> 2:', draggedOrder.join(' | '));
+
   // Remove the third track from the playlist.
   await page.locator('[data-testid="playlist-tracks"] .m-track').nth(2).locator('.m-track-more').click();
   await page.locator('[data-testid="action-sheet"] .m-sheet').waitFor();
@@ -372,7 +507,7 @@ try {
 
   await page.locator('[data-testid="playlists-list"] .m-pl-row', { hasText: 'Для дороги' }).click();
   await page.locator('[data-testid="playlist-detail"]').waitFor();
-  const expectedPlaylistOrder = [picked[1], picked[0], unusedTitle];
+  const expectedPlaylistOrder = [picked[0], picked[2], unusedTitle];
   assert.deepEqual(await playlistTitlesLocator(), expectedPlaylistOrder);
 
   await page.locator('[data-testid="playlist-rename"]').click();
@@ -400,6 +535,14 @@ try {
   await page.locator('.m-mini-title').waitFor({ timeout: 8000 });
   assert.equal(await page.locator('.m-mini-title').innerText(), titleBeforeRestart, 'current track must survive cold restart');
   await page.locator('[data-testid="mini-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
+
+  // "Недавно слушали" shows the last played tracks, newest first, and survives cold restart.
+  const historySection = page.locator('[data-testid="recently-played"]');
+  await historySection.waitFor({ timeout: 5000 });
+  const historyTitles = await historySection.locator('.m-track-title').allInnerTexts();
+  assert.equal(historyTitles[0], firstTitle, 'the last played track must lead «Недавно слушали»');
+  assert.ok(historyTitles.includes(lastTitle), 'background NEXT track must be in «Недавно слушали»');
+  console.log('   history after restart:', historyTitles.join(' | '));
 
   await page.locator('[data-testid="tab-liked"]').click();
   await page.waitForSelector('[data-testid="liked-screen"]');
@@ -462,6 +605,124 @@ try {
   assert.equal(await page.locator('[data-testid="playlist-detail"]').count(), 0, 'Back should close playlist detail');
   adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
   await page.locator('[data-testid="tab-home"].active').waitFor({ timeout: 5000 });
+
+  step('Папки: лист источников, системный выбор папки и отмена');
+  await page.locator('[data-testid="folders-button"]').click();
+  await page.locator('[data-testid="folders-sheet"]').waitFor();
+  assert.ok(
+    (await page.locator('[data-testid="source-device"]').getAttribute('class'))?.includes('active'),
+    'device storage should be the default source'
+  );
+  assert.equal(await page.locator('[data-testid="folders-list"] .m-folder-row').count(), 0);
+  await page.locator('[data-testid="add-folder-button"]').click();
+  let pickerOpened = false;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    if (topActivityLine().includes('documentsui')) {
+      pickerOpened = true;
+      break;
+    }
+    await sleep(250);
+  }
+  assert.ok(pickerOpened, 'SAF folder picker (DocumentsUI) should open');
+  // DocumentsUI may first navigate up a level (it remembers the last folder), so press Back until the app is on top.
+  let appInFront = false;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    await sleep(800);
+    if (topActivityLine().includes(PKG)) {
+      appInFront = true;
+      break;
+    }
+  }
+  assert.ok(appInFront, 'Back should dismiss the system folder picker');
+  await sleep(400);
+  assert.equal(await page.locator('[data-testid="folders-sheet"]').count(), 1, 'cancelling the picker keeps the sheet open');
+  assert.equal(await page.locator('[data-testid="folders-list"] .m-folder-row').count(), 0);
+  assert.ok(
+    (await page.locator('[data-testid="source-device"]').getAttribute('class'))?.includes('active'),
+    'cancelling the picker must not switch the library source'
+  );
+  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+  await page.locator('[data-testid="folders-sheet"]').waitFor({ state: 'detached', timeout: 5000 });
+  assert.ok(
+    await page.locator('[data-testid="tab-home"]').evaluate((el) => el.classList.contains('active')),
+    'Back from the folders sheet should keep the current tab'
+  );
+
+  if (SAF_FOLDER) {
+    step(`Папки: выбор реальной папки «${SAF_FOLDER}» через SAF, сканирование, воспроизведение и удаление`);
+    await page.locator('[data-testid="folders-button"]').click();
+    await page.locator('[data-testid="folders-sheet"]').waitFor();
+    await page.locator('[data-testid="add-folder-button"]').click();
+    let pickerReady = false;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      if (topActivityLine().includes('documentsui')) {
+        pickerReady = true;
+        break;
+      }
+      await sleep(250);
+    }
+    assert.ok(pickerReady, 'SAF folder picker should open again');
+    await selectSafFolder(SAF_FOLDER);
+
+    await page.waitForFunction(
+      () =>
+        /^\d+ (трек|трека|треков) в папках$/.test(document.querySelector('.m-brand-sub')?.textContent?.trim() || ''),
+      null,
+      { timeout: 25000 }
+    );
+    await page.locator('[data-testid="tab-library"]').click();
+    await page.waitForSelector('[data-testid="library-screen"]');
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="library-tracks"] .m-track').length > 0,
+      null,
+      { timeout: 10000 }
+    );
+    const safIds = await page
+      .locator('[data-testid="library-tracks"] .m-track')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-track-id')));
+    assert.ok(safIds.length > 0, 'folder source should find music');
+    assert.ok(
+      safIds.every((id) => id?.startsWith('tr_saf_')),
+      'folder source tracks must come from SAF'
+    );
+    console.log(`   SAF library: ${safIds.length} tracks from «${SAF_FOLDER}»`);
+
+    await page.locator('[data-testid="library-tracks"] .m-track-main').first().click();
+    await page.locator('[data-testid="mini-play"][aria-label="Пауза"]').waitFor({ timeout: 8000 });
+    await sleep(1000);
+    const safSession = await mediaSession();
+    assert.equal(safSession.state, 3, `SAF track should play, got ${JSON.stringify(safSession)}`);
+    await page.locator('[data-testid="mini-play"]').click();
+    await page.locator('[data-testid="mini-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
+
+    await page.locator('[data-testid="folders-button"]').click();
+    await page.locator('[data-testid="folders-sheet"]').waitFor();
+    assert.ok(
+      (await page.locator('[data-testid="source-folders"]').getAttribute('class'))?.includes('active'),
+      'folder source should be active'
+    );
+    const folderNames = await page.locator('[data-testid="folders-list"] .m-folder-row-name').allInnerTexts();
+    assert.ok(folderNames.includes(SAF_FOLDER), `folder list should include «${SAF_FOLDER}», got ${folderNames.join(', ')}`);
+    await page.locator('[data-testid="folder-remove"]').first().click();
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="folders-list"] .m-folder-row').length === 0,
+      null,
+      { timeout: 10000 }
+    );
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="source-device"]')?.disabled,
+      null,
+      { timeout: 10000 }
+    );
+    await page.locator('[data-testid="source-device"]').click();
+    await page.waitForFunction(
+      () => /^\d+ (трек|трека|треков) на устройстве$/.test(document.querySelector('.m-brand-sub')?.textContent?.trim() || ''),
+      null,
+      { timeout: 20000 }
+    );
+    console.log('   SAF folder source: scan, playback, removal and switch back to device OK');
+  }
 
   assert.deepEqual(pageErrors, [], 'no uncaught JS errors expected');
   console.log(`\nANDROID E2E PASSED — ${stepNo} steps on ${SERIAL}, 0 page errors`);

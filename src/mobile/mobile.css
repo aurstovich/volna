@@ -2022,3 +2022,248 @@ button {
   width: 100%;
   height: 44px;
 }
+
+/* ---------------------------------------------------------------- */
+/* Folder sources (SAF) + drag reorder                               */
+/* ---------------------------------------------------------------- */
+
+.m-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.m-track-drag {
+  width: 30px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  transition: color 0.15s, background 0.15s;
+}
+
+.m-track-drag:active {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  cursor: grabbing;
+}
+
+.m-reorder-list.is-reordering {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.m-track.is-lifted {
+  transition: transform 0.14s ease, background 0.14s;
+  will-change: transform;
+}
+
+.m-track.is-drag-source {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.m-drag-ghost {
+  position: fixed;
+  z-index: 320;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 12px;
+  background: #22222b;
+  border: 1px solid rgba(255, 219, 77, 0.48);
+  box-shadow: 0 22px 44px -14px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  transform: scale(1.02);
+  will-change: top;
+}
+
+.m-drag-ghost-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.m-drag-ghost-grip {
+  width: 30px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.m-folders-sheet {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+}
+
+.m-folder-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 2px 0 14px;
+}
+
+.m-folder-source {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.m-folder-source.active {
+  background: rgba(255, 219, 77, 0.08);
+  border-color: rgba(255, 219, 77, 0.36);
+}
+
+.m-folder-source:active {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.m-folder-source:disabled {
+  opacity: 0.55;
+}
+
+.m-folder-source-icon {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-2);
+}
+
+.m-folder-source.active .m-folder-source-icon {
+  background: rgba(255, 219, 77, 0.14);
+  color: var(--accent);
+}
+
+.m-folder-source-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.m-folder-source-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.m-folder-source-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.35;
+}
+
+.m-folder-source-check {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.m-folders-section {
+  padding: 0 2px;
+}
+
+.m-folders-label {
+  padding: 0 4px 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.m-folders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.m-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+}
+
+.m-folder-row-icon {
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.m-folder-row-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 560;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-folder-remove {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  transition: background 0.15s, color 0.15s;
+}
+
+.m-folder-remove:active {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ff9c9c;
+}
+
+.m-folder-remove:disabled {
+  opacity: 0.4;
+}
+
+.m-folder-add {
+  width: 100%;
+  height: 42px;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.m-folders-section .m-sheet-empty {
+  padding: 2px 4px 10px;
+}

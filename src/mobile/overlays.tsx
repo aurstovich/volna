@@ -494,6 +494,7 @@ export function SplashScreen() {
 export function PermissionScreen() {
   const starting = useMobileStore((s) => s.starting);
   const requestPermission = useMobileStore((s) => s.requestPermission);
+  const enterFolderModeWithPicker = useMobileStore((s) => s.enterFolderModeWithPicker);
 
   return (
     <div className="m-fullscreen m-permission" data-testid="permission-screen">
@@ -501,8 +502,8 @@ export function PermissionScreen() {
       <BrandMark size={72} className="brand-mark" />
       <h1 className="m-permission-title">Доступ к музыке</h1>
       <p className="m-permission-text">
-        Чтобы собрать библиотеку из треков в памяти телефона, «Волне» нужно разрешение на чтение аудиофайлов. Плеер
-        работает офлайн и никуда не отправляет вашу музыку.
+        Чтобы собрать библиотеку из всей памяти телефона, «Волне» нужно разрешение на чтение аудиофайлов. Или выберите
+        отдельные папки — плеер прочитает только их. Приложение работает офлайн и никуда не отправляет вашу музыку.
       </p>
       <div className="m-permission-actions">
         <button
@@ -510,8 +511,19 @@ export function PermissionScreen() {
           className="btn btn-primary"
           onClick={() => void requestPermission()}
           disabled={starting}
+          data-testid="grant-audio-button"
         >
           {starting ? 'Запрашиваем доступ…' : 'Разрешить доступ'}
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => void enterFolderModeWithPicker()}
+          disabled={starting}
+          data-testid="pick-folders-permission"
+        >
+          <Icon name="folder" size={18} />
+          Выбрать папки вручную
         </button>
         <button type="button" className="btn btn-ghost" onClick={() => void VolnaNative.openAppSettings()}>
           Настройки приложения
@@ -519,7 +531,7 @@ export function PermissionScreen() {
       </div>
       <p className="m-permission-note">
         Если окно с запросом не появилось, откройте настройки приложения и включите разрешение «Музыка и аудио» вручную,
-        затем вернитесь в «Волну».
+        затем вернитесь в «Волну». Для доступа только к выбранным папкам разрешение на всю память не требуется.
       </p>
     </div>
   );
@@ -528,7 +540,7 @@ export function PermissionScreen() {
 export function ErrorScreen() {
   const scanError = useMobileStore((s) => s.scanError);
   const starting = useMobileStore((s) => s.starting);
-  const requestPermission = useMobileStore((s) => s.requestPermission);
+  const init = useMobileStore((s) => s.init);
 
   return (
     <div className="m-fullscreen m-permission" data-testid="error-screen">
@@ -542,7 +554,7 @@ export function ErrorScreen() {
         <button
           type="button"
           className="btn btn-primary"
-          onClick={() => void requestPermission()}
+          onClick={() => void init()}
           disabled={starting}
         >
           {starting ? 'Загружаем…' : 'Повторить'}
@@ -552,7 +564,8 @@ export function ErrorScreen() {
         </button>
       </div>
       <p className="m-permission-note">
-        Проверьте разрешение «Музыка и аудио» в настройках приложения и вернитесь в «Волну».
+        Проверьте разрешение «Музыка и аудио» в настройках приложения или выберите папки с музыкой вручную и вернитесь в
+        «Волну».
       </p>
     </div>
   );

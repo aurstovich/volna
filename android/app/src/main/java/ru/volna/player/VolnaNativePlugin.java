@@ -1,6 +1,7 @@
 package ru.volna.player;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentUris;
@@ -10,9 +11,11 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
+import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -26,13 +29,18 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +62,10 @@ public class VolnaNativePlugin extends Plugin {
     private static final String TAG = "VolnaNative";
     private static final String PREFS_NAME = "volna_state";
     private static final String KEY_STATE = "state_json";
+    private static final int MIN_TRACK_DURATION_MS = 30000;
+    private static final int MAX_SAF_FILES = 5000;
+    private static final int MAX_SAF_DEPTH = 24;
+    private static final String[] COVER_EXTENSIONS = { "jpg", "png", "webp", "gif" };
 
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private MediaController controller;
@@ -239,18 +251,121 @@ public class VolnaNativePlugin extends Plugin {
     }
 
     // ---------------------------------------------------------------------
-    // Library scan (MediaStore)
+    // SAF folder picker
+    // ---------------------------------------------------------------------
+
+    private static String lastPathSegment(String path) {
+        if (path == null) return "";
+        int end = path.length();
+        while (end > 0 && path.charAt(end - 1) == '/') end--;
+        int start = path.lastIndexOf('/', end - 1);
+        return path.substring(start + 1, end);
+    }
+
+    private String folderDisplayName(Context context, Uri treeUri) {
+        String docId = "";
+        try {
+            docId = DocumentsContract.getTreeDocumentId(treeUri);
+        } catch (Exception ignored) {
+        }
+        String fallback = lastPathSegment(docId);
+        try {
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            String[] projection = { DocumentsContract.Document.COLUMN_DISPLAY_NAME };
+            try (Cursor cursor = context.getContentResolver().query(docUri, projection, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                    String display = cursor.getString(0);
+                    if (display != null && !display.trim().isEmpty()) return display.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return fallback.isEmpty() ? "Папка" : fallback;
+    }
+
+    @PluginMethod
+    public void pickFolder(PluginCall call) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            );
+            startActivityForResult(call, intent, "folderPickerResult");
+        } catch (Exception e) {
+            call.reject("picker_failed", e);
+        }
+    }
+
+    @ActivityCallback
+    private void folderPickerResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject ret = new JSObject();
+        Intent data = result.getData();
+        if (result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Context context = getContext();
+        if (context == null) {
+            call.reject("no_context");
+            return;
+        }
+        Uri treeUri = data.getData();
+        int takeFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        if (takeFlags == 0) takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        try {
+            context.getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+        } catch (Exception e) {
+            Log.w(TAG, "takePersistableUriPermission failed", e);
+            call.reject("folder_permission_failed", e);
+            return;
+        }
+        ret.put("cancelled", false);
+        ret.put("uri", treeUri.toString());
+        ret.put("name", folderDisplayName(context, treeUri));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void releaseFolder(PluginCall call) {
+        String uriString = call.getString("uri", "");
+        if (uriString != null && !uriString.isEmpty()) {
+            try {
+                getContext()
+                    .getContentResolver()
+                    .releasePersistableUriPermission(Uri.parse(uriString), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+        }
+        call.resolve();
+    }
+
+    // ---------------------------------------------------------------------
+    // Library scan (MediaStore + SAF folders)
     // ---------------------------------------------------------------------
 
     @PluginMethod
     public void scanLibrary(PluginCall call) {
-        if (getPermissionState("audio") != PermissionState.GRANTED) {
+        String mode = call.getString("mode", "device");
+        JSArray treeArray = call.getArray("treeUris");
+        List<String> treeUris = new ArrayList<>();
+        if (treeArray != null) {
+            for (int i = 0; i < treeArray.length(); i++) {
+                String value = treeArray.optString(i, "");
+                if (!value.isEmpty()) treeUris.add(value);
+            }
+        }
+        boolean foldersMode = "folders".equals(mode);
+        if (!foldersMode && getPermissionState("audio") != PermissionState.GRANTED) {
             call.reject("permission_denied");
             return;
         }
         ioExecutor.execute(() -> {
             try {
-                JSArray rows = queryAudioRows();
+                JSArray rows = foldersMode ? querySafRows(treeUris) : queryAudioRows();
                 JSObject result = new JSObject();
                 result.put("tracks", rows);
                 call.resolve(result);
@@ -287,6 +402,43 @@ public class VolnaNativePlugin extends Plugin {
         return null;
     }
 
+    private static String findExistingCover(File coversDir, String cacheKey, long dateModified, Set<String> usedCovers) {
+        String base = "cover_" + cacheKey + "_" + dateModified;
+        for (String ext : COVER_EXTENSIONS) {
+            File existing = new File(coversDir, base + "." + ext);
+            if (existing.exists() && existing.length() > 0) {
+                usedCovers.add(existing.getName());
+                return existing.getAbsolutePath();
+            }
+        }
+        return "";
+    }
+
+    private static String saveCover(byte[] art, File coversDir, String cacheKey, long dateModified, Set<String> usedCovers) {
+        if (art == null || art.length == 0) return "";
+        String ext = detectImageExtension(art);
+        if (ext == null) return "";
+        File target = new File(coversDir, "cover_" + cacheKey + "_" + dateModified + "." + ext);
+        try (FileOutputStream out = new FileOutputStream(target)) {
+            out.write(art);
+        } catch (Exception e) {
+            return "";
+        }
+        usedCovers.add(target.getName());
+        return target.getAbsolutePath();
+    }
+
+    private void pruneCovers(File coversDir, Set<String> usedCovers) {
+        File[] cached = coversDir.listFiles();
+        if (cached == null) return;
+        for (File file : cached) {
+            if (file.isFile() && !usedCovers.contains(file.getName())) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+        }
+    }
+
     /**
      * Extracts embedded cover art with MediaMetadataRetriever and caches it in
      * cacheDir/covers. Returns an empty string when the file has no artwork.
@@ -295,32 +447,17 @@ public class VolnaNativePlugin extends Plugin {
         Context context,
         File coversDir,
         Uri uri,
-        long id,
+        String cacheKey,
         long dateModified,
         Set<String> usedCovers
     ) {
-        String base = "cover_" + id + "_" + dateModified;
-        String[] extensions = { "jpg", "png", "webp", "gif" };
-        for (String ext : extensions) {
-            File existing = new File(coversDir, base + "." + ext);
-            if (existing.exists() && existing.length() > 0) {
-                usedCovers.add(existing.getName());
-                return existing.getAbsolutePath();
-            }
-        }
+        String existing = findExistingCover(coversDir, cacheKey, dateModified, usedCovers);
+        if (!existing.isEmpty()) return existing;
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         try {
             retriever.setDataSource(context, uri);
             byte[] art = retriever.getEmbeddedPicture();
-            if (art == null || art.length == 0) return "";
-            String ext = detectImageExtension(art);
-            if (ext == null) return "";
-            File target = new File(coversDir, base + "." + ext);
-            try (FileOutputStream out = new FileOutputStream(target)) {
-                out.write(art);
-            }
-            usedCovers.add(target.getName());
-            return target.getAbsolutePath();
+            return saveCover(art, coversDir, cacheKey, dateModified, usedCovers);
         } catch (Exception e) {
             return "";
         } finally {
@@ -380,14 +517,21 @@ public class VolnaNativePlugin extends Plugin {
 
                 long id = cursor.getLong(idxId);
                 long durationMs = cursor.getLong(idxDuration);
-                if (durationMs < 30000) continue;
+                if (durationMs < MIN_TRACK_DURATION_MS) continue;
                 long dateModified = cursor.isNull(idxModified) ? 0 : cursor.getLong(idxModified);
 
                 Uri contentUri = ContentUris.withAppendedId(collection, id);
-                String coverPath = extractEmbeddedCover(context, coversDir, contentUri, id, dateModified, usedCovers);
+                String coverPath = extractEmbeddedCover(
+                    context,
+                    coversDir,
+                    contentUri,
+                    String.valueOf(id),
+                    dateModified,
+                    usedCovers
+                );
 
                 JSObject row = new JSObject();
-                row.put("mediaId", id);
+                row.put("mediaId", String.valueOf(id));
                 row.put("uri", contentUri.toString());
                 row.put("displayName", cursor.isNull(idxName) ? "" : cursor.getString(idxName));
                 row.put("title", cursor.isNull(idxTitle) ? "" : cursor.getString(idxTitle));
@@ -406,15 +550,262 @@ public class VolnaNativePlugin extends Plugin {
         }
 
         // Drop cover thumbnails for files that are no longer in the library.
-        File[] cached = coversDir.listFiles();
-        if (cached != null) {
-            for (File file : cached) {
-                if (file.isFile() && !usedCovers.contains(file.getName())) {
-                    //noinspection ResultOfMethodCallIgnored
-                    file.delete();
+        pruneCovers(coversDir, usedCovers);
+        return rows;
+    }
+
+    // ---------------------------------------------------------------------
+    // SAF tree scan (user-selected folders)
+    // ---------------------------------------------------------------------
+
+    private static final class SafDir {
+
+        final String docId;
+        final String relativeDir;
+        final int depth;
+
+        SafDir(String docId, String relativeDir, int depth) {
+            this.docId = docId;
+            this.relativeDir = relativeDir;
+            this.depth = depth;
+        }
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static long parseLongSafe(String value) {
+        if (value == null) return 0L;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
+    private static int parseLeadingInt(String value, int fallback) {
+        if (value == null) return fallback;
+        String trimmed = value.trim();
+        int slash = trimmed.indexOf('/');
+        if (slash >= 0) trimmed = trimmed.substring(0, slash).trim();
+        if (trimmed.isEmpty()) return fallback;
+        try {
+            return Integer.parseInt(trimmed);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static String shortHash(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-1");
+            byte[] bytes = digest.digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < 6; i++) {
+                out.append(Character.forDigit((bytes[i] >> 4) & 0xF, 16));
+                out.append(Character.forDigit(bytes[i] & 0xF, 16));
+            }
+            return out.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(value.hashCode());
+        }
+    }
+
+    private static String relativePathFromDocId(String docId) {
+        if (docId == null) return "";
+        int colon = docId.indexOf(':');
+        String path = colon >= 0 ? docId.substring(colon + 1) : docId;
+        while (path.startsWith("/")) path = path.substring(1);
+        while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        return path;
+    }
+
+    private static boolean isAudioDocument(String name, String mime) {
+        if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("audio/")) return true;
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return (
+            lower.endsWith(".mp3") ||
+            lower.endsWith(".flac") ||
+            lower.endsWith(".m4a") ||
+            lower.endsWith(".aac") ||
+            lower.endsWith(".ogg") ||
+            lower.endsWith(".opus") ||
+            lower.endsWith(".wav") ||
+            lower.endsWith(".wma")
+        );
+    }
+
+    private JSObject readSafTrack(
+        Context context,
+        File coversDir,
+        Set<String> usedCovers,
+        Uri docUri,
+        String displayName,
+        String relativePath,
+        long size,
+        long modifiedSec
+    ) {
+        String cacheKey = "saf_" + shortHash(docUri.toString());
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(context, docUri);
+            long durationMs = parseLongSafe(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+            if (durationMs < MIN_TRACK_DURATION_MS) return null;
+
+            String coverPath = findExistingCover(coversDir, cacheKey, modifiedSec, usedCovers);
+            if (coverPath.isEmpty()) {
+                byte[] art = retriever.getEmbeddedPicture();
+                if (art != null && art.length > 0) {
+                    coverPath = saveCover(art, coversDir, cacheKey, modifiedSec, usedCovers);
                 }
             }
+
+            JSObject row = new JSObject();
+            row.put("mediaId", cacheKey);
+            row.put("uri", docUri.toString());
+            row.put("displayName", displayName == null ? "" : displayName);
+            row.put("title", nullToEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)));
+            row.put("artist", nullToEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)));
+            row.put("album", nullToEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)));
+            row.put("durationMs", durationMs);
+            row.put(
+                "trackNo",
+                parseLeadingInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER), 0)
+            );
+            row.put("year", parseLeadingInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR), 0));
+            row.put("dateAdded", modifiedSec);
+            row.put("dateModified", modifiedSec);
+            row.put("size", Math.max(0L, size));
+            row.put("relativePath", relativePath == null ? "" : relativePath);
+            row.put("coverPath", coverPath);
+            return row;
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read SAF audio " + docUri, e);
+            return null;
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
         }
+    }
+
+    private void scanSafTree(
+        Context context,
+        ContentResolver resolver,
+        Uri treeUri,
+        String rootDocId,
+        String basePrefix,
+        File coversDir,
+        Set<String> usedCovers,
+        JSArray rows,
+        int[] audioCount
+    ) {
+        String[] projection = {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        };
+        Deque<SafDir> stack = new ArrayDeque<>();
+        String rootRel = basePrefix.isEmpty() ? "" : basePrefix + "/";
+        stack.push(new SafDir(rootDocId, rootRel, 0));
+        Set<String> visitedDirs = new HashSet<>();
+
+        while (!stack.isEmpty()) {
+            SafDir dir = stack.pop();
+            if (dir.depth > MAX_SAF_DEPTH || !visitedDirs.add(dir.docId)) continue;
+            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dir.docId);
+            List<SafDir> subdirs = new ArrayList<>();
+            try (Cursor cursor = resolver.query(childrenUri, projection, null, null, null)) {
+                if (cursor == null) continue;
+                int idxId = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                int idxName = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                int idxMime = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
+                int idxSize = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE);
+                int idxModified = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+                while (cursor.moveToNext()) {
+                    String childDocId = cursor.getString(idxId);
+                    if (childDocId == null || childDocId.isEmpty()) continue;
+                    String name = cursor.isNull(idxName) ? "" : cursor.getString(idxName);
+                    String mime = cursor.isNull(idxMime) ? "" : cursor.getString(idxMime);
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                        if (name.startsWith(".")) continue;
+                        String childRel = dir.relativeDir + (name.isEmpty() ? "" : name + "/");
+                        subdirs.add(new SafDir(childDocId, childRel, dir.depth + 1));
+                        continue;
+                    }
+                    if (name.startsWith(".") || !isAudioDocument(name, mime)) continue;
+                    if (audioCount[0] >= MAX_SAF_FILES) break;
+                    audioCount[0] += 1;
+
+                    long size = cursor.isNull(idxSize) ? 0L : cursor.getLong(idxSize);
+                    if (size > 0 && size < 20000) continue;
+                    long modifiedMs = cursor.isNull(idxModified) ? 0L : cursor.getLong(idxModified);
+                    long modifiedSec = modifiedMs > 0 ? modifiedMs / 1000 : System.currentTimeMillis() / 1000;
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId);
+                    JSObject row = readSafTrack(
+                        context,
+                        coversDir,
+                        usedCovers,
+                        docUri,
+                        name,
+                        dir.relativeDir + name,
+                        size,
+                        modifiedSec
+                    );
+                    if (row != null) rows.put(row);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "SAF query failed for " + dir.docId, e);
+            }
+            for (SafDir sub : subdirs) stack.push(sub);
+        }
+    }
+
+    private JSArray querySafRows(List<String> treeUris) {
+        JSArray rows = new JSArray();
+        Context context = getContext();
+        if (context == null) return rows;
+        ContentResolver resolver = context.getContentResolver();
+        File coversDir = new File(context.getCacheDir(), "covers");
+        if (!coversDir.exists()) coversDir.mkdirs();
+        Set<String> usedCovers = new HashSet<>();
+        int[] audioCount = { 0 };
+
+        for (String uriString : treeUris) {
+            Uri treeUri;
+            String rootDocId;
+            try {
+                treeUri = Uri.parse(uriString);
+                rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            } catch (Exception e) {
+                Log.w(TAG, "Invalid SAF tree uri: " + uriString);
+                continue;
+            }
+            if (rootDocId == null || rootDocId.isEmpty()) continue;
+            try {
+                scanSafTree(
+                    context,
+                    resolver,
+                    treeUri,
+                    rootDocId,
+                    relativePathFromDocId(rootDocId),
+                    coversDir,
+                    usedCovers,
+                    rows,
+                    audioCount
+                );
+            } catch (SecurityException e) {
+                Log.w(TAG, "SAF tree not accessible: " + uriString);
+            } catch (Exception e) {
+                Log.w(TAG, "SAF scan failed for tree " + uriString, e);
+            }
+        }
+
+        pruneCovers(coversDir, usedCovers);
         return rows;
     }
 

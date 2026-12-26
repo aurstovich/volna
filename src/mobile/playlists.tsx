@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { formatDurationLong, formatTracksCount, normalizeSearch, pluralize } from '@shared/format';
 import { totalDuration } from '@shared/library';
 import type { Playlist, Track } from '@shared/types';
@@ -7,7 +9,8 @@ import { Icon } from '@renderer/components/icons';
 import { albumCoverLabel } from '@renderer/lib/cover';
 import { cn } from '@renderer/lib/cn';
 import { useMobileStore } from './store';
-import { MobileEmpty, TrackRow } from './components';
+import { MobileEmpty, TrackRow, formatTrackDuration } from './components';
+import type { TrackRowReorder } from './components';
 
 export function PlaylistCoverMobile({
   playlist,
@@ -73,6 +76,285 @@ export function PlaylistShelfCard({ playlist }: { playlist: Playlist }) {
       <div className="m-album-sub">Плейлист</div>
       <div className="m-album-meta">{formatTracksCount(playlist.trackIds.length)}</div>
     </button>
+  );
+}
+
+interface DragSession {
+  trackId: string;
+  fromIndex: number;
+  targetIndex: number;
+  pointerId: number;
+  clientY: number;
+  grabOffsetY: number;
+  centers: number[];
+  viewportTop: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+const AUTO_SCROLL_EDGE = 72;
+const AUTO_SCROLL_MAX = 14;
+
+/**
+ * Playlist tracks with pointer-based drag reordering. Rows are not reordered
+ * in the DOM while dragging: the dragged row becomes a hidden placeholder, the
+ * rows in between shift with CSS transforms and a floating copy follows the
+ * finger. On release the move is committed once to the store.
+ */
+function PlaylistTrackList({ playlistId, tracks }: { playlistId: string; tracks: Track[] }) {
+  const movePlaylistTrack = useMobileStore((s) => s.movePlaylistTrack);
+  const albumsById = useMobileStore((s) => s.albumsById);
+  const trackCovers = useMobileStore((s) => s.trackCovers);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<DragSession | null>(null);
+  const dragRef = useRef<DragSession | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const autoSpeedRef = useRef(0);
+  const moveRef = useRef(movePlaylistTrack);
+  moveRef.current = movePlaylistTrack;
+
+  useEffect(
+    () => () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    },
+    []
+  );
+
+  const trackIds = tracks.map((track) => track.id);
+
+  const targetIndexFor = (session: DragSession, clientY: number): number => {
+    const scroll = document.getElementById('m-scroll');
+    const scrollTop = scroll?.scrollTop ?? 0;
+    const pointerContent = clientY - session.viewportTop + scrollTop;
+    let target = session.fromIndex;
+    let best = Number.POSITIVE_INFINITY;
+    session.centers.forEach((center, index) => {
+      const distance = Math.abs(center - pointerContent);
+      if (distance < best) {
+        best = distance;
+        target = index;
+      }
+    });
+    return target;
+  };
+
+  const updateSession = (next: DragSession) => {
+    dragRef.current = next;
+    setDrag(next);
+  };
+
+  const startAutoScroll = () => {
+    if (rafRef.current !== null) return;
+    const tick = () => {
+      rafRef.current = null;
+      const session = dragRef.current;
+      const speed = autoSpeedRef.current;
+      if (!session || speed === 0) return;
+      const scroll = document.getElementById('m-scroll');
+      if (!scroll) return;
+      const before = scroll.scrollTop;
+      scroll.scrollTop = before + speed;
+      if (scroll.scrollTop !== before) {
+        const targetIndex = targetIndexFor(session, session.clientY);
+        if (targetIndex !== session.targetIndex) updateSession({ ...session, targetIndex });
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  };
+
+  const startDrag = (trackId: string, index: number, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const list = listRef.current;
+    const scroll = document.getElementById('m-scroll');
+    const handle = event.currentTarget;
+    if (!list || !handle) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('.m-track[data-track-id]'));
+    const sourceRow = rows[index];
+    if (!sourceRow) return;
+    const viewportTop = scroll ? scroll.getBoundingClientRect().top : 0;
+    const scrollTop = scroll?.scrollTop ?? 0;
+    const centers = rows.map((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.top - viewportTop + scrollTop + rect.height / 2;
+    });
+    const sourceRect = sourceRow.getBoundingClientRect();
+    const session: DragSession = {
+      trackId,
+      fromIndex: index,
+      targetIndex: index,
+      pointerId: event.pointerId,
+      clientY: event.clientY,
+      grabOffsetY: event.clientY - sourceRect.top,
+      centers,
+      viewportTop,
+      left: sourceRect.left,
+      width: sourceRect.width,
+      height: sourceRect.height
+    };
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      // pointer capture is best-effort; window listeners still receive events
+    }
+    updateSession(session);
+
+    const updateAutoSpeed = (clientY: number) => {
+      const container = document.getElementById('m-scroll');
+      if (!container) {
+        autoSpeedRef.current = 0;
+        return;
+      }
+      const rect = container.getBoundingClientRect();
+      let speed = 0;
+      if (clientY < rect.top + AUTO_SCROLL_EDGE) {
+        speed = -Math.ceil(((rect.top + AUTO_SCROLL_EDGE - clientY) / AUTO_SCROLL_EDGE) * AUTO_SCROLL_MAX);
+      } else if (clientY > rect.bottom - AUTO_SCROLL_EDGE) {
+        speed = Math.ceil(((clientY - (rect.bottom - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE) * AUTO_SCROLL_MAX);
+      }
+      autoSpeedRef.current = Math.max(-AUTO_SCROLL_MAX, Math.min(AUTO_SCROLL_MAX, speed));
+      if (autoSpeedRef.current !== 0) startAutoScroll();
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const current = dragRef.current;
+      if (!current || moveEvent.pointerId !== current.pointerId) return;
+      if (moveEvent.cancelable) moveEvent.preventDefault();
+      const clientY = moveEvent.clientY;
+      const targetIndex = targetIndexFor(current, clientY);
+      updateSession({ ...current, clientY, targetIndex });
+      updateAutoSpeed(clientY);
+    };
+
+    const finish = (commit: boolean) => {
+      const current = dragRef.current;
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      dragRef.current = null;
+      autoSpeedRef.current = 0;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      setDrag(null);
+      try {
+        handle.releasePointerCapture(event.pointerId);
+      } catch {
+        // ignore
+      }
+      if (commit && current && current.targetIndex !== current.fromIndex) {
+        moveRef.current(playlistId, current.fromIndex, current.targetIndex);
+      }
+    };
+
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== event.pointerId) return;
+      finish(true);
+    };
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== event.pointerId) return;
+      finish(false);
+    };
+    const onLostCapture = (lostEvent: PointerEvent) => {
+      if (lostEvent.pointerId !== event.pointerId) return;
+      finish(true);
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('lostpointercapture', onLostCapture);
+    cleanupRef.current = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('lostpointercapture', onLostCapture);
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      autoSpeedRef.current = 0;
+    };
+  };
+
+  const dragTrack = drag ? tracks.find((track) => track.id === drag.trackId) : undefined;
+  const dragAlbum = dragTrack ? albumsById[dragTrack.albumId] : undefined;
+
+  return (
+    <>
+      <div
+        className={cn('m-tracks m-reorder-list', drag && 'is-reordering')}
+        data-testid="playlist-tracks"
+        ref={listRef}
+      >
+        {tracks.map((track, index) => {
+          let shift = 0;
+          if (drag && index !== drag.fromIndex) {
+            if (drag.fromIndex < drag.targetIndex && index > drag.fromIndex && index <= drag.targetIndex) {
+              shift = drag.centers[index - 1] - drag.centers[index];
+            } else if (drag.fromIndex > drag.targetIndex && index >= drag.targetIndex && index < drag.fromIndex) {
+              shift = drag.centers[index + 1] - drag.centers[index];
+            }
+          }
+          const reorder: TrackRowReorder = {
+            dragging: drag?.trackId === track.id,
+            lifted: Boolean(drag),
+            onHandlePointerDown: (event) => startDrag(track.id, index, event)
+          };
+          return (
+            <TrackRow
+              key={track.id}
+              track={track}
+              contextIds={trackIds}
+              playlistId={playlistId}
+              reorder={reorder}
+              style={shift ? { transform: `translateY(${shift}px)` } : undefined}
+            />
+          );
+        })}
+      </div>
+      {drag &&
+        dragTrack &&
+        createPortal(
+          <div
+            className="m-drag-ghost"
+            style={{
+              left: drag.left,
+              top: drag.clientY - drag.grabOffsetY,
+              width: drag.width,
+              height: drag.height
+            }}
+            aria-hidden="true"
+          >
+            <div className="m-track-cover">
+              <CoverArt
+                seed={dragTrack.albumId}
+                label={dragAlbum ? albumCoverLabel(dragAlbum) : dragTrack.album}
+                src={trackCovers[dragTrack.id]}
+                radius={10}
+              />
+            </div>
+            <div className="m-drag-ghost-info">
+              <span className="m-track-title">{dragTrack.title}</span>
+              <span className="m-track-artist">
+                {dragTrack.artist} · {formatTrackDuration(dragTrack.duration)}
+              </span>
+            </div>
+            <span className="m-drag-ghost-grip">
+              <Icon name="grip" size={20} />
+            </span>
+          </div>,
+          document.body
+        )}
+    </>
   );
 }
 
@@ -187,23 +469,14 @@ export function PlaylistsScreen() {
           <MobileEmpty
             icon="music"
             title="В плейлисте пока нет треков"
-            text="Добавьте музыку из библиотеки — нажмите «+» или кнопку ниже. Порядок треков можно менять в меню ⋯ у трека."
+            text="Добавьте музыку из библиотеки — нажмите «+» или кнопку ниже. Порядок треков можно менять перетаскиванием за ручку справа."
             actionLabel="Добавить треки"
             onAction={() => openTrackPicker(playlist.id)}
           />
         ) : (
           <>
-            <div className="m-pl-hint">Порядок треков меняется в меню ⋯ у трека</div>
-            <div className="m-tracks" data-testid="playlist-tracks">
-              {playlistTracks.map((track) => (
-                <TrackRow
-                  key={track.id}
-                  track={track}
-                  contextIds={ids}
-                  playlistId={playlist.id}
-                />
-              ))}
-            </div>
+            <div className="m-pl-hint">Перетаскивайте треки за ручку справа, чтобы изменить порядок</div>
+            <PlaylistTrackList playlistId={playlist.id} tracks={playlistTracks} />
           </>
         )}
       </div>
@@ -227,7 +500,7 @@ export function PlaylistsScreen() {
         <MobileEmpty
           icon="queue"
           title="Плейлистов пока нет"
-          text="Создайте первую подборку, добавьте треки из библиотеки, а порядок при желании меняйте в меню ⋯ у трека."
+          text="Создайте первую подборку, добавьте треки из библиотеки, а порядок при желании меняйте перетаскиванием за ручку справа."
           actionLabel="Новый плейлист"
           onAction={() => openPlaylistEditor({ mode: 'create', openAfterCreate: true })}
         />

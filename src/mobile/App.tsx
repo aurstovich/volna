@@ -18,6 +18,7 @@ import {
   PlaylistsScreen,
   TrackPickerSheet
 } from './playlists';
+import { FoldersSheet } from './folders';
 
 export function App() {
   const permission = useMobileStore((s) => s.permission);
@@ -56,6 +57,10 @@ export function App() {
           }
           if (store.actionTrackId) {
             store.setActionTrack(null);
+            return;
+          }
+          if (store.foldersSheetOpen) {
+            store.closeFoldersSheet();
             return;
           }
           if (store.trackPickerPlaylistId) {
@@ -141,6 +146,7 @@ export function App() {
       <TrackPickerSheet />
       <PlaylistEditorSheet />
       <ConfirmDeleteSheet />
+      <FoldersSheet />
       <ToastView />
     </div>
   );

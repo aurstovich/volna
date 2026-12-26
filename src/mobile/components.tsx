@@ -1,3 +1,4 @@
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { formatTracksCount } from '@shared/format';
 import { currentTrackId } from '@shared/queue';
 import type { Album, Artist, Track } from '@shared/types';
@@ -12,6 +13,8 @@ import type { MobileTab } from './store';
 export function MobileHeader() {
   const scanning = useMobileStore((s) => s.scanning);
   const scanLibrary = useMobileStore((s) => s.scanLibrary);
+  const openFoldersSheet = useMobileStore((s) => s.openFoldersSheet);
+  const librarySource = useMobileStore((s) => s.librarySource);
   const trackCount = useMobileStore((s) => s.tracks.length);
 
   return (
@@ -21,22 +24,43 @@ export function MobileHeader() {
         <div>
           <div className="m-brand-name">Волна</div>
           <div className="m-brand-sub">
-            {trackCount > 0 ? `${formatTracksCount(trackCount)} на устройстве` : 'локальный плеер'}
+            {trackCount > 0
+              ? `${formatTracksCount(trackCount)} ${librarySource === 'folders' ? 'в папках' : 'на устройстве'}`
+              : 'локальный плеер'}
           </div>
         </div>
       </div>
-      <button
-        type="button"
-        className="m-header-btn"
-        onClick={() => void scanLibrary()}
-        disabled={scanning}
-        aria-label="Обновить библиотеку"
-        title="Обновить библиотеку"
-      >
-        {scanning ? <span className="spinner" /> : <Icon name="refresh" size={20} />}
-      </button>
+      <div className="m-header-actions">
+        <button
+          type="button"
+          className="m-header-btn"
+          onClick={openFoldersSheet}
+          aria-label="Папки с музыкой"
+          title="Папки с музыкой"
+          data-testid="folders-button"
+        >
+          <Icon name="folder" size={20} />
+        </button>
+        <button
+          type="button"
+          className="m-header-btn"
+          onClick={() => void scanLibrary()}
+          disabled={scanning}
+          aria-label="Обновить библиотеку"
+          title="Обновить библиотеку"
+          data-testid="rescan-button"
+        >
+          {scanning ? <span className="spinner" /> : <Icon name="refresh" size={20} />}
+        </button>
+      </div>
     </header>
   );
+}
+
+export interface TrackRowReorder {
+  dragging: boolean;
+  lifted: boolean;
+  onHandlePointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
 }
 
 interface TrackRowProps {
@@ -44,9 +68,11 @@ interface TrackRowProps {
   contextIds: string[];
   showArtist?: boolean;
   playlistId?: string;
+  reorder?: TrackRowReorder;
+  style?: CSSProperties;
 }
 
-export function TrackRow({ track, contextIds, showArtist = true, playlistId }: TrackRowProps) {
+export function TrackRow({ track, contextIds, showArtist = true, playlistId, reorder, style }: TrackRowProps) {
   const albumsById = useMobileStore((s) => s.albumsById);
   const trackCovers = useMobileStore((s) => s.trackCovers);
   const currentId = useMobileStore((s) => currentTrackId(s.queue));
@@ -61,7 +87,16 @@ export function TrackRow({ track, contextIds, showArtist = true, playlistId }: T
   const ids = contextIds.length > 0 ? contextIds : [track.id];
 
   return (
-    <div className={cn('m-track', isActive && 'is-active')} data-track-id={track.id}>
+    <div
+      className={cn(
+        'm-track',
+        isActive && 'is-active',
+        reorder?.lifted && 'is-lifted',
+        reorder?.dragging && 'is-drag-source'
+      )}
+      data-track-id={track.id}
+      style={style}
+    >
       <button
         type="button"
         className="m-track-cover"
@@ -109,6 +144,18 @@ export function TrackRow({ track, contextIds, showArtist = true, playlistId }: T
       >
         <Icon name="more" size={19} />
       </button>
+      {reorder && (
+        <button
+          type="button"
+          className="m-track-drag"
+          onPointerDown={reorder.onHandlePointerDown}
+          onContextMenu={(event) => event.preventDefault()}
+          aria-label={`Перетащить трек «${track.title}»`}
+          data-testid="drag-handle"
+        >
+          <Icon name="grip" size={20} />
+        </button>
+      )}
     </div>
   );
 }

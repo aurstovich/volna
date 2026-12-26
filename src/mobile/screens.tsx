@@ -22,13 +22,18 @@ import { PlaylistShelfCard } from './playlists';
 
 export function HomeScreen() {
   const tracks = useMobileStore((s) => s.tracks);
+  const tracksById = useMobileStore((s) => s.tracksById);
   const albums = useMobileStore((s) => s.albums);
   const artists = useMobileStore((s) => s.artists);
   const playlists = useMobileStore((s) => s.playlists);
+  const recentlyPlayed = useMobileStore((s) => s.recentlyPlayed);
+  const librarySource = useMobileStore((s) => s.librarySource);
+  const foldersCount = useMobileStore((s) => s.folders.length);
   const playShuffle = useMobileStore((s) => s.playShuffle);
   const playTracks = useMobileStore((s) => s.playTracks);
   const setTab = useMobileStore((s) => s.setTab);
   const scanLibrary = useMobileStore((s) => s.scanLibrary);
+  const pickAndAddFolder = useMobileStore((s) => s.pickAndAddFolder);
   const scanning = useMobileStore((s) => s.scanning);
 
   const greeting = useMemo(() => greetingForHour(new Date().getHours()), []);
@@ -36,20 +41,45 @@ export function HomeScreen() {
   const sorted = useMemo(() => sortTracksForMobile(tracks, 'title'), [tracks]);
   const sortedIds = useMemo(() => sorted.map((track) => track.id), [sorted]);
   const recent = useMemo(() => sortTracksForMobile(tracks, 'added').slice(0, 5), [tracks]);
+  const historyTracks = useMemo(
+    () =>
+      recentlyPlayed
+        .map((id) => tracksById[id])
+        .filter((track): track is Track => Boolean(track))
+        .slice(0, 5),
+    [recentlyPlayed, tracksById]
+  );
+  const historyIds = useMemo(() => historyTracks.map((track) => track.id), [historyTracks]);
+  const foldersMode = librarySource === 'folders';
 
   if (tracks.length === 0) {
     return (
-      <div className="m-screen">
+      <div className="m-screen" data-testid="home-screen">
         <div className="m-greeting">
           <h1>{greeting}</h1>
-          <p>В памяти телефона пока нет музыки</p>
+          <p>
+            {foldersMode
+              ? foldersCount > 0
+                ? 'В выбранных папках пока нет музыки'
+                : 'Папки с музыкой не выбраны'
+              : 'В памяти телефона пока нет музыки'}
+          </p>
         </div>
         <MobileEmpty
-          icon="music"
-          title="Библиотека пуста"
-          text="Скопируйте MP3, FLAC, M4A, OGG или OPUS в память телефона и нажмите «Обновить» — плеер найдёт треки сам."
-          actionLabel={scanning ? 'Сканируем…' : 'Обновить библиотеку'}
-          onAction={() => void scanLibrary()}
+          icon={foldersMode ? 'folder' : 'music'}
+          title={foldersMode ? (foldersCount > 0 ? 'В папках пусто' : 'Выберите папки с музыкой') : 'Библиотека пуста'}
+          text={
+            foldersMode
+              ? 'Плеер читает только выбранные папки. Добавьте папку с MP3, FLAC, M4A, OGG или OPUS — треки появятся здесь.'
+              : 'Скопируйте MP3, FLAC, M4A, OGG или OPUS в память телефона и нажмите «Обновить» — плеер найдёт треки сам.'
+          }
+          actionLabel={
+            scanning ? 'Сканируем…' : foldersMode ? 'Добавить папку' : 'Обновить библиотеку'
+          }
+          onAction={() => {
+            if (foldersMode) void pickAndAddFolder();
+            else void scanLibrary();
+          }}
         />
       </div>
     );
@@ -90,7 +120,7 @@ export function HomeScreen() {
         <h2 className="m-hero-title">Вся музыка вперемешку</h2>
         <p className="m-hero-text">
           {formatTracksCount(tracks.length)} и {formatDurationLong(totalSeconds)} звучания — «Волна» перемешает всё, что
-          есть в памяти телефона.
+          есть {foldersMode ? 'в выбранных папках' : 'в памяти телефона'}.
         </p>
         <div className="m-hero-actions">
           <button type="button" className="btn btn-primary btn-sm" onClick={() => playShuffle(sortedIds)}>
@@ -107,6 +137,17 @@ export function HomeScreen() {
           </button>
         </div>
       </section>
+
+      {historyTracks.length > 0 && (
+        <section className="m-section" data-testid="recently-played">
+          <SectionHead title="Недавно слушали" count={historyTracks.length} />
+          <div className="m-tracks">
+            {historyTracks.map((track) => (
+              <TrackRow key={track.id} track={track} contextIds={historyIds} />
+            ))}
+          </div>
+        </section>
+      )}
 
       {albums.length > 0 && (
         <section className="m-section">
@@ -173,10 +214,14 @@ export function LibraryScreen() {
   const albums = useMobileStore((s) => s.albums);
   const sortKey = useMobileStore((s) => s.sortKey);
   const setSortKey = useMobileStore((s) => s.setSortKey);
+  const librarySource = useMobileStore((s) => s.librarySource);
+  const foldersCount = useMobileStore((s) => s.folders.length);
   const playTracks = useMobileStore((s) => s.playTracks);
   const playShuffle = useMobileStore((s) => s.playShuffle);
   const scanLibrary = useMobileStore((s) => s.scanLibrary);
+  const pickAndAddFolder = useMobileStore((s) => s.pickAndAddFolder);
   const scanning = useMobileStore((s) => s.scanning);
+  const foldersMode = librarySource === 'folders';
 
   const sorted = useMemo(() => sortTracksForMobile(tracks, sortKey), [tracks, sortKey]);
   const sortedIds = useMemo(() => sorted.map((track) => track.id), [sorted]);
@@ -184,19 +229,28 @@ export function LibraryScreen() {
 
   if (tracks.length === 0) {
     return (
-      <div className="m-screen">
+      <div className="m-screen" data-testid="library-screen">
         <div className="m-screen-head">
           <div>
             <h1 className="m-title">Моя музыка</h1>
-            <p className="m-subtitle">Треки из памяти телефона</p>
+            <p className="m-subtitle">{foldersMode ? 'Треки из выбранных папок' : 'Треки из памяти телефона'}</p>
           </div>
         </div>
         <MobileEmpty
-          icon="library"
-          title="Треков пока нет"
-          text="Добавьте музыку в память телефона и обновите библиотеку."
-          actionLabel={scanning ? 'Сканируем…' : 'Обновить'}
-          onAction={() => void scanLibrary()}
+          icon={foldersMode ? 'folder' : 'library'}
+          title={foldersMode ? (foldersCount > 0 ? 'В папках пока нет треков' : 'Папки не выбраны') : 'Треков пока нет'}
+          text={
+            foldersMode
+              ? 'Добавьте папку с музыкой — «Волна» просканирует её и покажет треки.'
+              : 'Добавьте музыку в память телефона и обновите библиотеку.'
+          }
+          actionLabel={
+            scanning ? 'Сканируем…' : foldersMode ? 'Добавить папку' : 'Обновить'
+          }
+          onAction={() => {
+            if (foldersMode) void pickAndAddFolder();
+            else void scanLibrary();
+          }}
         />
       </div>
     );
@@ -209,6 +263,7 @@ export function LibraryScreen() {
           <h1 className="m-title">Моя музыка</h1>
           <p className="m-subtitle">
             {formatTracksCount(tracks.length)} · {formatDurationLong(totalSeconds)} · {formatAlbumCount(albums.length)}
+            {foldersMode ? ' · из папок' : ''}
           </p>
         </div>
       </div>
