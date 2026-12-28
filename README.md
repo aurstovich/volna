@@ -41,7 +41,7 @@
 
 ### Готовый установщик
 
-1. Скачайте `Volna-Setup-1.1.0.exe` со [страницы загрузки](https://aurstovich.github.io/volna-releases/) или из [Releases репозитория установщиков](https://github.com/aurstovich/volna-releases/releases/latest).
+1. Скачайте `Volna-Setup-1.1.1.exe` со [страницы загрузки](https://aurstovich.github.io/volna-releases/) или из [Releases репозитория установщиков](https://github.com/aurstovich/volna-releases/releases/latest).
 2. Запустите установщик. Он ставится для текущего пользователя, права администратора не нужны.
 3. Установщик не подписан сертификатом, поэтому SmartScreen при первом запуске может показать предупреждение «Неизвестный издатель» — нажмите «Подробнее» → «Всё равно запустить».
 
