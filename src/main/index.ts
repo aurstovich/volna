@@ -73,6 +73,10 @@ function bootstrap(profileDir: string): void {
       }).length;
       const newIds = new Set(snapshot.tracks.map((t) => t.id));
       const removed = previous ? previous.tracks.filter((t) => !newIds.has(t.id)).length : 0;
+      const incomplete = snapshot.incomplete === true || snapshot.errors.length > 0;
+      const warning = incomplete
+        ? 'Часть папок или файлов недоступна — треки из них сохранены в библиотеке.'
+        : undefined;
 
       store.setLibrary(snapshot);
       sendToRenderer('library:updated', snapshot);
@@ -82,7 +86,9 @@ function bootstrap(profileDir: string): void {
         total: snapshot.tracks.length,
         added,
         updated,
-        removed
+        removed,
+        incomplete,
+        warning
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -216,7 +222,8 @@ function bootstrap(profileDir: string): void {
         appVersion: app.getVersion(),
         dataDir: store.getDataDir(),
         defaultLibraryPath: store.defaultLibraryPath,
-        platform: process.platform
+        platform: process.platform,
+        stateRecovery: store.getStateRecovery()
       };
     });
 

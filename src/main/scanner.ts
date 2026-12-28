@@ -25,6 +25,13 @@ interface DiscoveredFile {
   folder: string;
 }
 
+interface DiscoveryResult {
+  files: DiscoveredFile[];
+  errors: string[];
+  /** Resolved folders or subfolders that could not be read in this scan. */
+  unavailablePaths: string[];
+}
+
 const COVER_BASENAMES = ['cover', 'folder', 'front', 'album', 'artwork'];
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
 
@@ -35,6 +42,13 @@ function normalizePathKey(filePath: string): string {
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+function isPathInsideFolder(folder: string, filePath: string): boolean {
+  const rel = path.relative(path.resolve(folder), path.resolve(filePath));
+  if (!rel) return true;
+  if (path.isAbsolute(rel)) return false;
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !rel.startsWith('../');
 }
 
 function isSkippedDirectory(name: string): boolean {
@@ -48,12 +62,20 @@ function isSkippedDirectory(name: string): boolean {
   );
 }
 
-async function discoverFiles(
-  folders: string[],
-  errors: string[]
-): Promise<DiscoveredFile[]> {
+async function discoverFiles(folders: string[]): Promise<DiscoveryResult> {
   const found: DiscoveredFile[] = [];
+  const errors: string[] = [];
+  const unavailablePaths: string[] = [];
   const seen = new Set<string>();
+  const unavailableKeys = new Set<string>();
+
+  const markUnavailable = (dir: string): void => {
+    const resolved = path.resolve(dir);
+    const key = normalizePathKey(resolved);
+    if (unavailableKeys.has(key)) return;
+    unavailableKeys.add(key);
+    unavailablePaths.push(resolved);
+  };
 
   const walk = async (dir: string, rootFolder: string, depth: number, visitedDirs: Set<string>): Promise<void> => {
     if (depth > 16) return;
@@ -72,6 +94,7 @@ async function discoverFiles(
       entries = await fs.readdir(dir, { withFileTypes: true });
     } catch (error) {
       errors.push(`Не удалось открыть папку «${dir}»: ${errorMessage(error)}`);
+      markUnavailable(dir);
       return;
     }
 
@@ -98,19 +121,26 @@ async function discoverFiles(
     let stat;
     try {
       stat = await fs.stat(resolved);
-    } catch {
-      errors.push(`Папка не найдена: «${resolved}»`);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      errors.push(
+        code === 'ENOENT'
+          ? `Папка не найдена: «${resolved}»`
+          : `Папка недоступна: «${resolved}»: ${errorMessage(error)}`
+      );
+      markUnavailable(resolved);
       continue;
     }
     if (!stat.isDirectory()) {
       errors.push(`Это не папка: «${resolved}»`);
+      markUnavailable(resolved);
       continue;
     }
     await walk(resolved, resolved, 0, new Set<string>());
   }
 
   found.sort((a, b) => a.path.localeCompare(b.path, 'ru'));
-  return found;
+  return { files: found, errors, unavailablePaths };
 }
 
 async function pool<T>(items: T[], limit: number, worker: (item: T, index: number) => Promise<void>): Promise<void> {
@@ -279,8 +309,9 @@ async function readTrack(
 
 export async function scanFolders(options: ScanOptions): Promise<LibrarySnapshot> {
   const { folders, coversDir, previous, force = false, onProgress, signal } = options;
-  const errors: string[] = [];
-  const discovered = await discoverFiles(folders, errors);
+  const discovery = await discoverFiles(folders);
+  const discovered = discovery.files;
+  const errors = [...discovery.errors];
   const total = discovered.length;
 
   onProgress?.({ phase: 'reading', current: 0, total });
@@ -293,13 +324,15 @@ export async function scanFolders(options: ScanOptions): Promise<LibrarySnapshot
   const dirCoverMemo = new Map<string, Promise<FolderCoverResult>>();
   const now = Date.now();
   const collected: Track[] = [];
+  const collectedKeys = new Set<string>();
   let done = 0;
 
   await pool(discovered, 4, async (file) => {
     if (signal?.aborted) return;
+    const key = normalizePathKey(file.path);
+    const prevTrack = previousByPath.get(key);
     try {
       const stat = await fs.stat(file.path);
-      const prevTrack = previousByPath.get(normalizePathKey(file.path));
       if (
         prevTrack &&
         !force &&
@@ -308,6 +341,7 @@ export async function scanFolders(options: ScanOptions): Promise<LibrarySnapshot
         prevTrack.path === file.path
       ) {
         collected.push(prevTrack);
+        collectedKeys.add(key);
       } else {
         const track = await readTrack(
           file,
@@ -318,17 +352,40 @@ export async function scanFolders(options: ScanOptions): Promise<LibrarySnapshot
           dirCoverMemo
         );
         collected.push(track);
+        collectedKeys.add(key);
       }
     } catch (error) {
       errors.push(`Не удалось прочитать «${path.basename(file.path)}»: ${errorMessage(error)}`);
+      // A read error is not a confirmed deletion: keep the previous entry
+      // until a later scan can access the file again.
+      if (prevTrack) {
+        collected.push(prevTrack);
+        collectedKeys.add(key);
+      }
     } finally {
       done++;
       onProgress?.({ phase: 'reading', current: done, total });
     }
   });
 
+  // Folders that could not be opened (disconnected drive, permission error,
+  // unavailable network share) must not wipe out previously known tracks.
+  // Tracks from folders explicitly removed from settings are not restored.
+  const configuredFolders = folders.map((folder) => path.resolve(folder));
+  for (const track of previous?.tracks ?? []) {
+    const key = normalizePathKey(track.path);
+    if (collectedKeys.has(key)) continue;
+    if (!configuredFolders.some((folder) => isPathInsideFolder(folder, track.path))) continue;
+    if (!discovery.unavailablePaths.some((dir) => isPathInsideFolder(dir, track.path))) continue;
+    collectedKeys.add(key);
+    collected.push(track);
+  }
+
   collected.sort((a, b) => a.path.localeCompare(b.path, 'ru'));
   const core = buildLibrary(collected);
+  const uniqueUnavailable = Array.from(
+    new Map(discovery.unavailablePaths.map((item) => [normalizePathKey(item), item])).values()
+  ).slice(0, 30);
 
   return {
     version: LIBRARY_VERSION,
@@ -336,7 +393,9 @@ export async function scanFolders(options: ScanOptions): Promise<LibrarySnapshot
     albums: core.albums,
     artists: core.artists,
     scannedAt: Date.now(),
-    errors: Array.from(new Set(errors)).slice(0, 30)
+    errors: Array.from(new Set(errors)).slice(0, 30),
+    incomplete: errors.length > 0,
+    unavailablePaths: uniqueUnavailable
   };
 }
 

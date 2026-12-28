@@ -365,6 +365,8 @@ function SettingsModal() {
     const currentScan = useAppStore.getState().scan;
     if (currentScan.phase === 'error') {
       notify(currentScan.error ?? 'Не удалось обновить библиотеку', 'error');
+    } else if (useAppStore.getState().library?.incomplete) {
+      notify('Библиотека обновлена частично: часть папок недоступна, треки из них сохранены', 'error');
     } else {
       const count = useAppStore.getState().library?.tracks.length ?? 0;
       notify(`Библиотека обновлена: ${formatTracksCount(count)}`, 'success');

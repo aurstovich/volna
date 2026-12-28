@@ -348,6 +348,11 @@ export const useAppStore = create<AppState>((set, get) => {
         });
 
         if (user !== data.user) schedulePersist(user);
+        if (data.stateRecovery?.message) {
+          useUiStore
+            .getState()
+            .notify(data.stateRecovery.message, data.stateRecovery.restoredFromBackup ? 'success' : 'error');
+        }
         if (currentTrack) audioEngine.load(currentTrack.id, false);
         void get().rescan(false);
       } catch (error) {
@@ -800,6 +805,9 @@ export const useAppStore = create<AppState>((set, get) => {
             }
           }
         }));
+        if (progress.incomplete && progress.warning) {
+          useUiStore.getState().notify(progress.warning, 'error');
+        }
       } else if (progress.phase === 'error') {
         set((state) => ({
           scan: {

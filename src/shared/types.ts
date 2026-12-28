@@ -53,6 +53,10 @@ export interface LibrarySnapshot {
   artists: Artist[];
   scannedAt: number;
   errors: string[];
+  /** True when some folders/files were unavailable and previous entries were kept. */
+  incomplete?: boolean;
+  /** Root folders or subfolders that could not be read during the last scan. */
+  unavailablePaths?: string[];
 }
 
 export interface ScanProgress {
@@ -64,6 +68,10 @@ export interface ScanProgress {
   added?: number;
   updated?: number;
   removed?: number;
+  /** Set on `done` when the scan finished with errors and kept stale tracks. */
+  incomplete?: boolean;
+  /** Human-readable warning for an incomplete scan. */
+  warning?: string;
 }
 
 export interface QueueState {
@@ -110,6 +118,16 @@ export interface SettingsData {
   autoWatch: boolean;
 }
 
+export type StateRecoveryStatus = 'backup-restored' | 'reset' | 'read-error';
+
+export interface StateRecoveryInfo {
+  status: StateRecoveryStatus;
+  restoredFromBackup: boolean;
+  message: string;
+  /** Where the damaged/unreadable file was preserved (when quarantine succeeded). */
+  preservedPath?: string;
+}
+
 export interface BootstrapData {
   library: LibrarySnapshot | null;
   user: UserData;
@@ -118,6 +136,8 @@ export interface BootstrapData {
   dataDir: string;
   defaultLibraryPath: string;
   platform: string;
+  /** Present when state.json was damaged, recovered from backup or could not be read. */
+  stateRecovery?: StateRecoveryInfo | null;
 }
 
 export interface VolnaApi {
