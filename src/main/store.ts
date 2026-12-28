@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createEmptyQueue } from '@shared/queue';
 import { LIBRARY_VERSION } from '@shared/library';
+import { normalizeDailyPlays, normalizePlayCounts } from '@shared/stats';
 import type {
   HistoryEntry,
   LibrarySnapshot,
@@ -26,6 +27,8 @@ export function createDefaultUser(): UserData {
     likes: [],
     playlists: [],
     history: [],
+    playCounts: {},
+    dailyPlays: {},
     queue: createEmptyQueue(false, 'off'),
     volume: 0.8,
     muted: false,
@@ -103,6 +106,8 @@ export function normalizeUser(raw: unknown, fallback: UserData = createDefaultUs
     likes: Array.from(new Set(likes)),
     playlists: normalizePlaylists(raw.playlists),
     history: normalizeHistory(raw.history),
+    playCounts: normalizePlayCounts(raw.playCounts),
+    dailyPlays: normalizeDailyPlays(raw.dailyPlays),
     queue: normalizeQueue(raw.queue, fallback.queue),
     volume,
     muted: typeof raw.muted === 'boolean' ? raw.muted : fallback.muted,

@@ -74,6 +74,16 @@ export function Sidebar() {
             Любимые треки
             {likesCount > 0 && <span className="nav-count">{likesCount}</span>}
           </NavLink>
+          <NavLink
+            to="/stats"
+            className={({ isActive }) => cn('nav-item', isActive && 'active')}
+            data-testid="nav-stats"
+          >
+            <span className="nav-icon">
+              <Icon name="stats" size={20} />
+            </span>
+            Статистика
+          </NavLink>
         </nav>
 
         <div className="nav-section-label">

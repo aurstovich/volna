@@ -95,6 +95,10 @@ export interface UserData {
   likes: string[];
   playlists: Playlist[];
   history: HistoryEntry[];
+  /** Total number of times each track was started. */
+  playCounts: Record<string, number>;
+  /** Number of track starts per local day (YYYY-MM-DD), used by the stats chart. */
+  dailyPlays: Record<string, number>;
   queue: QueueState;
   volume: number;
   muted: boolean;

@@ -20,6 +20,7 @@ import { LikedPage } from './pages/LikedPage';
 import { AlbumPage } from './pages/AlbumPage';
 import { ArtistPage } from './pages/ArtistPage';
 import { PlaylistPage } from './pages/PlaylistPage';
+import { StatsPage } from './pages/StatsPage';
 
 function StartupScreen() {
   const ready = useAppStore((s) => s.ready);
@@ -306,6 +307,7 @@ function MainApp() {
               <Route path="/search" element={<SearchPage />} />
               <Route path="/library" element={<LibraryPage />} />
               <Route path="/liked" element={<LikedPage />} />
+              <Route path="/stats" element={<StatsPage />} />
               <Route path="/album/:albumId" element={<AlbumPage />} />
               <Route path="/artist/:artistId" element={<ArtistPage />} />
               <Route path="/playlist/:playlistId" element={<PlaylistPage />} />

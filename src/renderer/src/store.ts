@@ -23,6 +23,7 @@ import {
   toggleShuffle as toggleShufflePure
 } from '@shared/queue';
 import { clamp, pluralize } from '@shared/format';
+import { recordPlayStats } from '@shared/stats';
 import { audioEngine } from './player/audio';
 import { useUiStore } from './store/uiStore';
 
@@ -139,6 +140,13 @@ function sameStringMap(a: Record<string, string>, b: Record<string, string>): bo
   return keysA.every((key) => a[key] === b[key]);
 }
 
+function sameNumberMap(a: Record<string, number>, b: Record<string, number>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => a[key] === b[key]);
+}
+
 function sanitizeUserForLibrary(user: UserData, library: LibrarySnapshot): UserData {
   const validTracks = new Set(library.tracks.map((t) => t.id));
   const validAlbums = new Set(library.albums.map((a) => a.id));
@@ -149,6 +157,10 @@ function sanitizeUserForLibrary(user: UserData, library: LibrarySnapshot): UserD
     return trackIds.length === playlist.trackIds.length ? playlist : { ...playlist, trackIds };
   });
   const history = user.history.filter((entry) => validTracks.has(entry.trackId));
+  const playCounts: Record<string, number> = {};
+  for (const [trackId, count] of Object.entries(user.playCounts)) {
+    if (validTracks.has(trackId) && count > 0) playCounts[trackId] = count;
+  }
   const queue = sanitizeQueue(user.queue, validTracks);
   const customCovers: Record<string, string> = {};
   for (const [albumId, key] of Object.entries(user.customCovers)) {
@@ -159,11 +171,12 @@ function sanitizeUserForLibrary(user: UserData, library: LibrarySnapshot): UserD
     likes.length === user.likes.length &&
     playlists.every((playlist, index) => playlist === user.playlists[index]) &&
     history.length === user.history.length &&
+    sameNumberMap(playCounts, user.playCounts) &&
     queueEqual(queue, user.queue) &&
     sameStringMap(customCovers, user.customCovers);
 
   if (unchanged) return user;
-  return { ...user, likes, playlists, history, queue, customCovers };
+  return { ...user, likes, playlists, history, playCounts, queue, customCovers };
 }
 
 function makeLocalId(prefix: string): string {
@@ -208,15 +221,31 @@ if (typeof window !== 'undefined') {
 
 let initStarted = false;
 let listenersBound = false;
+/** Track id whose current playback session is already counted as a listen. */
+let countedTrackId: string | null = null;
 
 export const useAppStore = create<AppState>((set, get) => {
-  const pushHistoryTop = (trackId: string): void => {
+  /**
+   * Moves a track to the top of "Недавно слушали" and, when `countListen` is
+   * true, increments its listen counter and today's activity.
+   */
+  const notePlayed = (trackId: string, countListen: boolean): void => {
     const state = get();
+    if (!state.tracksById[trackId]) return;
+    const now = Date.now();
     const history = [
-      { trackId, playedAt: Date.now() },
+      { trackId, playedAt: now },
       ...state.user.history.filter((entry) => entry.trackId !== trackId)
     ].slice(0, 100);
-    const user = { ...state.user, history };
+    let playCounts = state.user.playCounts;
+    let dailyPlays = state.user.dailyPlays;
+    if (countListen) {
+      const next = recordPlayStats(playCounts, dailyPlays, trackId, now);
+      playCounts = next.playCounts;
+      dailyPlays = next.dailyPlays;
+      countedTrackId = trackId;
+    }
+    const user = { ...state.user, history, playCounts, dailyPlays };
     set({ user });
     schedulePersist(user);
   };
@@ -226,6 +255,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const trackId = currentTrackId(state.user.queue);
     const track = trackId ? state.tracksById[trackId] : null;
     if (!track) {
+      countedTrackId = null;
       audioEngine.stop();
       set({ isPlaying: false, currentTime: 0, duration: 0 });
       return;
@@ -236,19 +266,9 @@ export const useAppStore = create<AppState>((set, get) => {
       playbackError: null,
       isPlaying: autoplay
     });
+    if (!autoplay) countedTrackId = null;
     audioEngine.load(track.id, autoplay);
-    pushHistoryTop(track.id);
-  };
-
-  const recordPlayStart = (trackId: string): void => {
-    const state = get();
-    const history = [
-      { trackId, playedAt: Date.now() },
-      ...state.user.history.filter((entry) => entry.trackId !== trackId)
-    ].slice(0, 100);
-    const user = { ...state.user, history };
-    set({ user });
-    schedulePersist(user);
+    notePlayed(track.id, autoplay);
   };
 
   return {
@@ -267,6 +287,8 @@ export const useAppStore = create<AppState>((set, get) => {
       likes: [],
       playlists: [],
       history: [],
+      playCounts: {},
+      dailyPlays: {},
       queue: { items: [], order: [], pos: -1, shuffle: false, repeat: 'off' },
       volume: 0.8,
       muted: false,
@@ -281,6 +303,7 @@ export const useAppStore = create<AppState>((set, get) => {
     async init() {
       if (initStarted) return;
       initStarted = true;
+      countedTrackId = null;
 
       audioEngine.configure({
         onTime: (time) => get()._onAudioTime(time),
@@ -550,7 +573,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (audioEngine.isLoaded(currentId)) {
         set({ isPlaying: true, playbackError: null });
         audioEngine.play();
-        recordPlayStart(currentId);
+        notePlayed(currentId, countedTrackId !== currentId);
       } else {
         startCurrent(true);
       }
@@ -567,6 +590,8 @@ export const useAppStore = create<AppState>((set, get) => {
         audioEngine.seek(0);
         set({ currentTime: 0 });
         audioEngine.play();
+        const currentId = currentTrackId(state.user.queue);
+        if (currentId) notePlayed(currentId, true);
       }
     },
 
@@ -704,6 +729,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const patch: Partial<AppState> = { library, ...index, user };
 
       if (currentChanged) {
+        countedTrackId = null;
         audioEngine.stop();
         patch.isPlaying = false;
         patch.currentTime = 0;
@@ -794,7 +820,7 @@ export const useAppStore = create<AppState>((set, get) => {
         audioEngine.seek(0);
         set({ currentTime: 0, isPlaying: true });
         audioEngine.play();
-        if (currentId) recordPlayStart(currentId);
+        if (currentId) notePlayed(currentId, true);
         return;
       }
       if (res.trackChanged) {
@@ -804,6 +830,7 @@ export const useAppStore = create<AppState>((set, get) => {
         return;
       }
       if (res.ended) {
+        countedTrackId = null;
         audioEngine.pause();
         audioEngine.seek(0);
         set({ isPlaying: false, currentTime: 0 });

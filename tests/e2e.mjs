@@ -334,6 +334,58 @@ try {
   assert.equal(await page.locator('.sidebar .playlist-nav-item').count(), 0);
   assert.equal(await navItem('Любимые треки').locator('.nav-count').innerText(), '1');
 
+  step('Счётчики прослушиваний на треках и страница «Статистика»');
+  const libraryCounts = await page.locator('[data-testid="library-page"] .track-row').evaluateAll((rows) =>
+    Object.fromEntries(
+      rows.map((row) => [
+        row.querySelector('.track-title')?.textContent?.trim() ?? '',
+        Number(row.querySelector('[data-testid="track-plays"]')?.textContent?.trim() ?? -1)
+      ])
+    )
+  );
+  assert.equal(libraryCounts[firstTitle], 2, `expected ${firstTitle} to be played twice: ${JSON.stringify(libraryCounts)}`);
+  assert.equal(libraryCounts[secondTitle], 1, `expected ${secondTitle} to be played once`);
+  assert.equal(libraryCounts['Black Dog'], 2, 'album play + resume after reload should count as two listens');
+  assert.equal(
+    await page.locator('[data-testid="library-page"] .track-plays.has-plays').count(),
+    3,
+    'only listened tracks should have the highlighted counter'
+  );
+
+  await navItem('Статистика').click();
+  await page.waitForSelector('[data-testid="stats-page"]');
+  assert.equal(await page.locator('[data-testid="stats-total"]').innerText(), '5');
+  assert.equal(await page.locator('[data-testid="stats-week"]').innerText(), '5');
+  assert.equal(await page.locator('[data-testid="stats-leader"]').innerText(), firstTitle);
+  assert.deepEqual(await page.locator('[data-testid="stats-top-list"] .stats-track-title').allInnerTexts(), [
+    firstTitle,
+    'Black Dog',
+    secondTitle
+  ]);
+  assert.deepEqual(
+    await page.locator('[data-testid="stats-top-list"] .stats-track-count strong').allInnerTexts(),
+    ['2', '2', '1']
+  );
+  assert.equal(await page.locator('[data-testid="stats-chart-bar"]').count(), 14);
+  assert.equal(await page.locator('[data-testid="stats-chart-bar"].is-today').getAttribute('data-count'), '5');
+  await shot('14-stats');
+
+  // Playing from the top list increments the counter and updates the page live.
+  await page.locator('[data-testid="stats-top-list"] .stats-track-row').first().click();
+  await page.locator('[data-testid="player-play"][aria-label="Пауза"]').waitFor({ timeout: 6000 });
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="stats-total"]')?.textContent?.trim() === '6',
+    null,
+    { timeout: 5000 }
+  );
+  assert.equal(
+    await page.locator('[data-testid="stats-top-list"] .stats-track-row').first().locator('.stats-track-count strong').innerText(),
+    '3'
+  );
+  assert.equal(await page.locator('[data-testid="stats-chart-bar"].is-today').getAttribute('data-count'), '6');
+  await page.locator('[data-testid="player-play"]').click();
+  await page.locator('[data-testid="player-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
+
   step('Минимальный размер окна: нет горизонтального переполнения');
   await app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0];
@@ -355,6 +407,18 @@ try {
   assert.ok(overflow.content <= 1, `content overflows horizontally by ${overflow.content}px`);
   await shot('13-home-min-size');
   console.log('   window:', overflow.inner.join('x'));
+
+  await navItem('Статистика').click();
+  await page.waitForSelector('[data-testid="stats-page"]');
+  const statsOverflow = await page.evaluate(() => {
+    const el = document.getElementById('content-scroll');
+    return {
+      doc: document.documentElement.scrollWidth - window.innerWidth,
+      content: el ? el.scrollWidth - el.clientWidth : 0
+    };
+  });
+  assert.ok(statsOverflow.doc <= 1, `stats page overflows horizontally by ${statsOverflow.doc}px`);
+  assert.ok(statsOverflow.content <= 1, `stats content overflows horizontally by ${statsOverflow.content}px`);
 
   assert.deepEqual(pageErrors, [], 'no uncaught renderer errors expected');
   assert.deepEqual(consoleErrors, [], 'no console errors expected');

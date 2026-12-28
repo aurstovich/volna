@@ -3,6 +3,7 @@ import type { DragEvent, MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { formatTime } from '@shared/format';
 import { currentTrackId } from '@shared/queue';
+import { formatTimes } from '@shared/stats';
 import type { Track } from '@shared/types';
 import { useAppStore } from '../store';
 import { useUiStore } from '../store/uiStore';
@@ -46,6 +47,7 @@ export function TrackRow({
   const currentId = useAppStore((s) => currentTrackId(s.user.queue));
   const isPlaying = useAppStore((s) => s.isPlaying);
   const liked = useAppStore((s) => s.user.likes.includes(track.id));
+  const playCount = useAppStore((s) => s.user.playCounts[track.id] ?? 0);
   const customCover = useAppStore((s) => s.user.customCovers[track.albumId] ?? null);
   const album = useAppStore((s) => s.albumsById[track.albumId]);
   const toggleLike = useAppStore((s) => s.toggleLike);
@@ -165,6 +167,16 @@ export function TrackRow({
       >
         <Icon name={liked ? 'heart-filled' : 'heart'} size={18} />
       </button>
+
+      <span
+        className={cn('track-plays', playCount > 0 && 'has-plays')}
+        title={playCount > 0 ? `Прослушано ${formatTimes(playCount)}` : 'Ещё не прослушан'}
+        aria-label={`Прослушиваний: ${playCount}`}
+        data-testid="track-plays"
+      >
+        <Icon name="play" size={10} />
+        {playCount}
+      </span>
 
       <span className="track-duration">{formatTime(track.duration)}</span>
 
