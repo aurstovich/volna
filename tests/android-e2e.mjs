@@ -606,6 +606,60 @@ try {
   adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
   await page.locator('[data-testid="tab-home"].active').waitFor({ timeout: 5000 });
 
+  step('Статистика: счётчики на треках, топ и график');
+  await page.locator('[data-testid="tab-library"]').click();
+  await page.waitForSelector('[data-testid="library-screen"]');
+  const mobileCounts = await page.locator('[data-testid="library-tracks"] .m-track').evaluateAll((rows) =>
+    Object.fromEntries(
+      rows.map((row) => [
+        row.querySelector('.m-track-title')?.textContent?.trim() ?? '',
+        Number(row.querySelector('[data-testid="m-track-plays"]')?.textContent?.trim() ?? -1)
+      ])
+    )
+  );
+  assert.equal(mobileCounts[firstTitle], 3, `expected ${firstTitle} to be played 3 times: ${JSON.stringify(mobileCounts)}`);
+  assert.equal(mobileCounts[lastTitle], 1, `expected ${lastTitle} to be played once`);
+  assert.equal(
+    await page.locator('[data-testid="library-tracks"] .m-track-plays.has-plays').count(),
+    2,
+    'only listened tracks should have the highlighted counter'
+  );
+
+  await page.locator('[data-testid="tab-stats"]').click();
+  await page.waitForSelector('[data-testid="stats-screen"]');
+  assert.equal(await page.locator('[data-testid="stats-total"]').innerText(), '4');
+  assert.equal(await page.locator('[data-testid="stats-week"]').innerText(), '4');
+  assert.equal(await page.locator('[data-testid="stats-leader"]').innerText(), firstTitle);
+  assert.deepEqual(await page.locator('[data-testid="stats-top-list"] .m-stats-row-title').allInnerTexts(), [
+    firstTitle,
+    lastTitle
+  ]);
+  assert.deepEqual(
+    await page.locator('[data-testid="stats-top-list"] .m-stats-row-count strong').allInnerTexts(),
+    ['3', '1']
+  );
+  assert.equal(await page.locator('[data-testid="stats-chart-bar"]').count(), 14);
+  assert.equal(await page.locator('[data-testid="stats-chart-bar"].is-today').getAttribute('data-count'), '4');
+
+  // Playing from the top list increments the counter and updates the screen live.
+  await page.locator('[data-testid="stats-top-list"] .m-stats-row').first().click();
+  await page.locator('[data-testid="mini-play"][aria-label="Пауза"]').waitFor({ timeout: 8000 });
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="stats-total"]')?.textContent?.trim() === '5',
+    null,
+    { timeout: 5000 }
+  );
+  assert.equal(
+    await page.locator('[data-testid="stats-top-list"] .m-stats-row').first().locator('.m-stats-row-count strong').innerText(),
+    '4'
+  );
+  assert.equal(await page.locator('[data-testid="stats-chart-bar"].is-today').getAttribute('data-count'), '5');
+  console.log('   stats: 4 listens before tap, top row increments to 4 and today bar to 5');
+  await page.locator('[data-testid="mini-play"]').click();
+  await page.locator('[data-testid="mini-play"][aria-label="Слушать"]').waitFor({ timeout: 5000 });
+  await page.locator('[data-testid="tab-home"]').click();
+  await page.waitForSelector('[data-testid="home-screen"]');
+
   step('Папки: лист источников, системный выбор папки и отмена');
   await page.locator('[data-testid="folders-button"]').click();
   await page.locator('[data-testid="folders-sheet"]').waitFor();
@@ -669,14 +723,24 @@ try {
       () =>
         /^\d+ (трек|трека|треков) в папках$/.test(document.querySelector('.m-brand-sub')?.textContent?.trim() || ''),
       null,
-      { timeout: 25000 }
+      { timeout: 60000 }
     );
     await page.locator('[data-testid="tab-library"]').click();
     await page.waitForSelector('[data-testid="library-screen"]');
+    // The old library stays visible while the SAF scan runs, so wait until every row has a SAF id.
     await page.waitForFunction(
-      () => document.querySelectorAll('[data-testid="library-tracks"] .m-track').length > 0,
+      () => {
+        const button = document.querySelector('[data-testid="rescan-button"]');
+        const rows = [...document.querySelectorAll('[data-testid="library-tracks"] .m-track')];
+        return (
+          Boolean(button) &&
+          !button.disabled &&
+          rows.length > 0 &&
+          rows.every((row) => row.getAttribute('data-track-id')?.startsWith('tr_saf_'))
+        );
+      },
       null,
-      { timeout: 10000 }
+      { timeout: 120000 }
     );
     const safIds = await page
       .locator('[data-testid="library-tracks"] .m-track')
@@ -717,9 +781,20 @@ try {
     );
     await page.locator('[data-testid="source-device"]').click();
     await page.waitForFunction(
-      () => /^\d+ (трек|трека|треков) на устройстве$/.test(document.querySelector('.m-brand-sub')?.textContent?.trim() || ''),
+      () => {
+        const button = document.querySelector('[data-testid="rescan-button"]');
+        const rows = [...document.querySelectorAll('[data-testid="library-tracks"] .m-track')];
+        const subtitle = document.querySelector('.m-brand-sub')?.textContent?.trim() || '';
+        return (
+          /^\d+ (трек|трека|треков) на устройстве$/.test(subtitle) &&
+          Boolean(button) &&
+          !button.disabled &&
+          rows.length > 0 &&
+          rows.every((row) => !row.getAttribute('data-track-id')?.startsWith('tr_saf_'))
+        );
+      },
       null,
-      { timeout: 20000 }
+      { timeout: 120000 }
     );
     console.log('   SAF folder source: scan, playback, removal and switch back to device OK');
   }

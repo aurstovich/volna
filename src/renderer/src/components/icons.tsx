@@ -21,6 +21,14 @@ const icons: Record<string, ReactNode> = {
       <path d="m13 4.5 5.5 1.5-3 14-5.5-1.5z" />
     </>
   ),
+  stats: (
+    <>
+      <rect x="7.5" y="11.5" width="3" height="7.5" rx="1" fill="currentColor" stroke="none" />
+      <rect x="12" y="7.5" width="3" height="11.5" rx="1" fill="currentColor" stroke="none" />
+      <rect x="16.5" y="4.5" width="3" height="14.5" rx="1" fill="currentColor" stroke="none" />
+      <path d="M3.5 20.5h17" />
+    </>
+  ),
   heart: (
     <path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.4a4.3 4.3 0 0 1 7.5 2.9c0 5.6-7.5 10.2-7.5 10.2Z" />
   ),

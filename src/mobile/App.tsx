@@ -19,6 +19,7 @@ import {
   TrackPickerSheet
 } from './playlists';
 import { FoldersSheet } from './folders';
+import { StatsScreen } from './stats';
 
 export function App() {
   const permission = useMobileStore((s) => s.permission);
@@ -135,6 +136,7 @@ export function App() {
         {tab === 'search' && <SearchScreen />}
         {tab === 'playlists' && <PlaylistsScreen />}
         {tab === 'liked' && <LikedScreen />}
+        {tab === 'stats' && <StatsScreen />}
       </main>
       <div className="m-bottom">
         <MiniPlayer />

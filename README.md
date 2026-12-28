@@ -11,7 +11,7 @@
 
 | Windows 10/11 x64 | Android 13+ (прототип) |
 | --- | --- |
-| **[⬇ Скачать установщик 1.1.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Setup-1.1.0.exe)** | **[⬇ Скачать APK 1.2.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Android-1.2.0.apk)** |
+| **[⬇ Скачать установщик 1.1.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Setup-1.1.0.exe)** | **[⬇ Скачать APK 1.3.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Android-1.3.0.apk)** |
 
 Установщики вынесены в отдельный репозиторий без исходного кода: **[страница загрузки](https://aurstovich.github.io/volna-releases/)** · [aurstovich/volna-releases](https://github.com/aurstovich/volna-releases). Там же контрольные суммы SHA-256 и прошлые версии.
 
@@ -24,20 +24,23 @@
 - **Библиотека из памяти телефона** через `MediaStore` (с фильтром голосовых записей, рингтонов и будильников и дедупликацией одинаковых копий) **или из выбранных папок** через системный выбор папок SAF — можно подключить несколько папок и читать только их, даже без разрешения на всю память.
 - **Встроенные обложки** извлекаются нативно и кэшируются (в том числе для файлов из SAF-папок); для файлов без картинки рисуются процедурные обложки.
 - **Фоновое воспроизведение:** foreground-сервис на Media3, медиа-карточка в шторке, экран блокировки, наушники и медиа-клавиши.
-- **Интерфейс:** Главная, Моя музыка, Поиск, Плейлисты, Любимые, мини-плеер, полноэкранный «Сейчас играет» с очередью, touch-перемотка, shuffle/repeat, лайки, действия «Играть следующим» / «В очередь» / «Добавить в плейлист».
+- **Интерфейс:** Главная, Моя музыка, Поиск, Плейлисты, Любимые, Топ, мини-плеер, полноэкранный «Сейчас играет» с очередью, touch-перемотка, shuffle/repeat, лайки, действия «Играть следующим» / «В очередь» / «Добавить в плейлист».
 - **Плейлисты:** создание, переименование, удаление, добавление и удаление треков, перетаскивание треков пальцем за ручку для изменения порядка, обложка-мозаика из первых треков.
 - **История «Недавно слушали»** на главной: последние прослушанные треки (включая переключения из шторки и медиа-клавиш).
-- **Сохранение состояния:** лайки, очередь, плейлисты, история, выбранные папки и текущий трек переживают перезапуск приложения.
+- **Статистика прослушиваний:** счётчик на каждом треке и раздел «Топ» с топом треков по прослушиваниям, любимым треком и графиком активности за 14 дней.
+- **Сохранение состояния:** лайки, очередь, плейлисты, история, счётчики прослушиваний, выбранные папки и текущий трек переживают перезапуск приложения.
 
 | Главная | Сейчас играет |
 | --- | --- |
 | ![Android: главная](docs/screenshots/android-home.png) | ![Android: сейчас играет](docs/screenshots/android-now-playing.png) |
+| Статистика | Топ треков |
+| ![Android: статистика](docs/screenshots/android-stats.png) | ![Android: топ треков](docs/screenshots/android-stats-top.png) |
 | Плейлисты | Плейлист |
 | ![Android: плейлисты](docs/screenshots/android-playlists.png) | ![Android: плейлист](docs/screenshots/android-playlist.png) |
 | Перетаскивание в плейлисте | Папки (SAF) |
 | ![Android: перетаскивание трека](docs/screenshots/android-playlist-drag.png) | ![Android: папки](docs/screenshots/android-folders.png) |
 
-**Скачать APK:** [Volna-Android-1.2.0.apk](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Android-1.2.0.apk) (Android 13+). Страница загрузок — [aurstovich.github.io/volna-releases](https://aurstovich.github.io/volna-releases/). Сборка, установка, архитектура и E2E-тест на реальном устройстве — в **[docs/ANDROID.md](docs/ANDROID.md)**.
+**Скачать APK:** [Volna-Android-1.3.0.apk](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Android-1.3.0.apk) (Android 13+). Страница загрузок — [aurstovich.github.io/volna-releases](https://aurstovich.github.io/volna-releases/). Сборка, установка, архитектура и E2E-тест на реальном устройстве — в **[docs/ANDROID.md](docs/ANDROID.md)**.
 
 ## Возможности
 

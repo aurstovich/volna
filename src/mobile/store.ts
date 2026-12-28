@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { clamp } from '@shared/format';
+import { normalizeDailyPlays, normalizePlayCounts, recordPlayStats } from '@shared/stats';
 import {
   addToQueue as addToQueuePure,
   clearQueue as clearQueuePure,
@@ -23,7 +24,7 @@ import {
   type NativeRepeat
 } from './native';
 
-export type MobileTab = 'home' | 'library' | 'search' | 'playlists' | 'liked';
+export type MobileTab = 'home' | 'library' | 'search' | 'playlists' | 'liked' | 'stats';
 export type MobileSortKey = 'title' | 'artist' | 'added';
 export type PermissionPhase = 'checking' | 'granted' | 'denied';
 export type LibrarySource = 'device' | 'folders';
@@ -75,6 +76,8 @@ export interface MobileState {
   queue: QueueState;
   playlists: Playlist[];
   recentlyPlayed: string[];
+  playCounts: Record<string, number>;
+  dailyPlays: Record<string, number>;
   isPlaying: boolean;
   positionMs: number;
   durationMs: number;
@@ -251,11 +254,13 @@ function normalizeLoadedPlaylists(raw: unknown): Playlist[] {
 }
 
 interface PersistedMobileState {
-  version: 2;
+  version: 3;
   likes: string[];
   queue: QueueState;
   playlists: Playlist[];
   recentlyPlayed: string[];
+  playCounts: Record<string, number>;
+  dailyPlays: Record<string, number>;
   folders: MobileFolder[];
   librarySource: LibrarySource;
 }
@@ -290,11 +295,13 @@ function normalizeRecent(raw: unknown): string[] {
 
 function parsePersisted(json: string): PersistedMobileState {
   const fallback: PersistedMobileState = {
-    version: 2,
+    version: 3,
     likes: [],
     queue: createEmptyQueue(),
     playlists: [],
     recentlyPlayed: [],
+    playCounts: {},
+    dailyPlays: {},
     folders: [],
     librarySource: 'device'
   };
@@ -319,11 +326,13 @@ function parsePersisted(json: string): PersistedMobileState {
     }
     const folders = normalizeFolders(raw.folders);
     return {
-      version: 2,
+      version: 3,
       likes,
       queue,
       playlists: normalizeLoadedPlaylists(raw.playlists),
       recentlyPlayed: normalizeRecent(raw.recentlyPlayed),
+      playCounts: normalizePlayCounts(raw.playCounts),
+      dailyPlays: normalizeDailyPlays(raw.dailyPlays),
       folders,
       librarySource: raw.librarySource === 'folders' ? 'folders' : 'device'
     };
@@ -339,19 +348,30 @@ let toastSeq = 0;
 let persistedLoaded = false;
 let listenerAttached = false;
 let pollSuppressedUntil = 0;
+/** Track id whose current playback session is already counted as a listen. */
+let countedTrackId: string | null = null;
 
 type PersistableState = Pick<
   MobileState,
-  'likes' | 'queue' | 'playlists' | 'recentlyPlayed' | 'folders' | 'librarySource'
+  | 'likes'
+  | 'queue'
+  | 'playlists'
+  | 'recentlyPlayed'
+  | 'playCounts'
+  | 'dailyPlays'
+  | 'folders'
+  | 'librarySource'
 >;
 
 function persistNow(state: PersistableState): void {
   const payload: PersistedMobileState = {
-    version: 2,
+    version: 3,
     likes: state.likes,
     queue: state.queue,
     playlists: state.playlists,
     recentlyPlayed: state.recentlyPlayed,
+    playCounts: state.playCounts,
+    dailyPlays: state.dailyPlays,
     folders: state.folders,
     librarySource: state.librarySource
   };
@@ -384,14 +404,29 @@ export const useMobileStore = create<MobileState>((set, get) => {
     }, 2600);
   };
 
-  /** Moves a track to the front of "Недавно слушали" (persisted, max 40). */
-  const notePlayed = (trackId: string | null | undefined): void => {
+  /**
+   * Moves a track to the front of "Недавно слушали" (persisted, max 40) and,
+   * when `countListen` is true, increments its listen counter and today's
+   * activity. Pause/resume of the same playback session is not counted.
+   */
+  const notePlayed = (trackId: string | null | undefined, countListen = false): void => {
     if (!trackId) return;
     const state = get();
     if (!state.tracksById[trackId]) return;
-    if (state.recentlyPlayed[0] === trackId) return;
-    const recentlyPlayed = [trackId, ...state.recentlyPlayed.filter((id) => id !== trackId)].slice(0, 40);
-    set({ recentlyPlayed });
+    const isTop = state.recentlyPlayed[0] === trackId;
+    if (isTop && !countListen) return;
+    const recentlyPlayed = isTop
+      ? state.recentlyPlayed
+      : [trackId, ...state.recentlyPlayed.filter((id) => id !== trackId)].slice(0, 40);
+    let playCounts = state.playCounts;
+    let dailyPlays = state.dailyPlays;
+    if (countListen) {
+      const next = recordPlayStats(playCounts, dailyPlays, trackId, Date.now());
+      playCounts = next.playCounts;
+      dailyPlays = next.dailyPlays;
+      countedTrackId = trackId;
+    }
+    set({ recentlyPlayed, playCounts, dailyPlays });
     schedulePersist();
   };
 
@@ -406,6 +441,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
         queue: parsed.queue,
         playlists: parsed.playlists,
         recentlyPlayed: parsed.recentlyPlayed,
+        playCounts: parsed.playCounts,
+        dailyPlays: parsed.dailyPlays,
         folders: parsed.folders,
         librarySource: parsed.librarySource
       });
@@ -456,12 +493,16 @@ export const useMobileStore = create<MobileState>((set, get) => {
       ...(holdOptimisticPosition ? {} : { positionMs })
     });
     if (queue !== state.queue) schedulePersist();
-    if (native.isPlaying) notePlayed(currentTrackId(queue));
+    if (native.isPlaying) {
+      const playingId = currentTrackId(queue);
+      if (playingId) notePlayed(playingId, countedTrackId !== playingId);
+    }
   };
 
   const syncQueue = async (queue: QueueState, autoplay: boolean, positionMs = 0): Promise<void> => {
     const items = nativeItemsForQueue(queue);
     if (items.length === 0) {
+      countedTrackId = null;
       set({ isPlaying: false, positionMs: 0, durationMs: 0 });
       try {
         await VolnaNative.clearQueue();
@@ -515,7 +556,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
       positionMs: autoplay ? 0 : positionMs,
       durationMs: track ? Math.round(track.duration * 1000) : 0
     });
-    if (autoplay) notePlayed(currentId);
+    if (autoplay) notePlayed(currentId, true);
+    else countedTrackId = null;
     void syncQueue(queue, autoplay, positionMs);
   };
 
@@ -543,6 +585,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
   const bootstrapAfterPermission = async (): Promise<void> => {
     set({ permission: 'granted' });
     registerNativeListener();
+    countedTrackId = null;
     await ensurePersistedLoaded();
 
     const lib = await loadLibrary();
@@ -552,6 +595,10 @@ export const useMobileStore = create<MobileState>((set, get) => {
     const queue = sanitizeQueue(get().queue, validIds);
     const playlists = sanitizePlaylists(get().playlists, validIds);
     const recentlyPlayed = get().recentlyPlayed.filter((id) => validIds.has(id)).slice(0, 40);
+    const playCounts: Record<string, number> = {};
+    for (const [trackId, count] of Object.entries(get().playCounts)) {
+      if (validIds.has(trackId) && count > 0) playCounts[trackId] = count;
+    }
 
     set({
       tracks: lib.tracks,
@@ -566,7 +613,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
       likes,
       queue,
       playlists,
-      recentlyPlayed
+      recentlyPlayed,
+      playCounts
     });
     schedulePersist();
 
@@ -602,7 +650,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         durationMs
       });
       schedulePersist();
-      if (native.isPlaying) notePlayed(currentId);
+      if (native.isPlaying) notePlayed(currentId, countedTrackId !== currentId);
     } else if (queue.pos >= 0 && currentTrackId(queue)) {
       const currentId = currentTrackId(queue)!;
       const track = get().tracksById[currentId];
@@ -643,6 +691,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
     queue: createEmptyQueue(),
     playlists: [],
     recentlyPlayed: [],
+    playCounts: {},
+    dailyPlays: {},
     isPlaying: false,
     positionMs: 0,
     durationMs: 0,
@@ -764,10 +814,15 @@ export const useMobileStore = create<MobileState>((set, get) => {
         const queue = sanitizeQueue(prev.queue, validIds);
         const playlists = sanitizePlaylists(prev.playlists, validIds);
         const recentlyPlayed = prev.recentlyPlayed.filter((id) => validIds.has(id)).slice(0, 40);
+        const playCounts: Record<string, number> = {};
+        for (const [trackId, count] of Object.entries(prev.playCounts)) {
+          if (validIds.has(trackId) && count > 0) playCounts[trackId] = count;
+        }
         const queueChanged = !queueEquals(prev.queue, queue);
         const prevCurrent = currentTrackId(prev.queue);
         const nextCurrent = currentTrackId(queue);
         const currentChanged = prevCurrent !== nextCurrent;
+        if (currentChanged || !nextCurrent) countedTrackId = null;
 
         set({
           tracks: lib.tracks,
@@ -783,6 +838,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
           queue,
           playlists,
           recentlyPlayed,
+          playCounts,
           scanning: false
         });
         schedulePersist();
@@ -1092,7 +1148,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       const order = playOrderIds(queue);
       commitQueue(nextQueue);
       set({ isPlaying: true, positionMs: 0 });
-      notePlayed(currentTrackId(nextQueue));
+      notePlayed(currentTrackId(nextQueue), true);
       void (async () => {
         try {
           const native = await VolnaNative.getPlaybackState();
@@ -1125,7 +1181,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         return;
       }
       set({ isPlaying: true });
-      notePlayed(currentId);
+      notePlayed(currentId, countedTrackId !== currentId);
       const order = playOrderIds(state.queue);
       void (async () => {
         try {
@@ -1155,7 +1211,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         positionMs: 0,
         durationMs: nextTrackItem ? Math.round(nextTrackItem.duration * 1000) : 0
       });
-      notePlayed(currentTrackId(nextQueue));
+      notePlayed(currentTrackId(nextQueue), true);
       void (async () => {
         try {
           const native = await VolnaNative.getPlaybackState();
@@ -1192,7 +1248,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         positionMs: 0,
         durationMs: nextTrackItem ? Math.round(nextTrackItem.duration * 1000) : 0
       });
-      notePlayed(currentTrackId(nextQueue));
+      notePlayed(currentTrackId(nextQueue), true);
       void (async () => {
         try {
           const native = await VolnaNative.getPlaybackState();
@@ -1274,12 +1330,14 @@ export const useMobileStore = create<MobileState>((set, get) => {
         return;
       }
       if (res.empty) {
+        countedTrackId = null;
         commitQueue(res.state);
         set({ isPlaying: false, positionMs: 0, durationMs: 0 });
         void VolnaNative.clearQueue().catch(() => undefined);
         return;
       }
       const autoplay = state.isPlaying && hadNext;
+      countedTrackId = null;
       commitQueue(res.state);
       set({ isPlaying: autoplay, positionMs: 0 });
       void syncQueue(res.state, autoplay, 0);
@@ -1292,6 +1350,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       commitQueue(queue);
       const currentId = currentTrackId(queue);
       if (!currentId) {
+        countedTrackId = null;
         set({ isPlaying: false, positionMs: 0, durationMs: 0 });
         void VolnaNative.clearQueue().catch(() => undefined);
       } else {

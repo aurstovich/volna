@@ -1,6 +1,7 @@
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { formatTracksCount } from '@shared/format';
 import { currentTrackId } from '@shared/queue';
+import { formatTimes } from '@shared/stats';
 import type { Album, Artist, Track } from '@shared/types';
 import { CoverArt } from '@renderer/components/CoverArt';
 import { BrandMark, Icon } from '@renderer/components/icons';
@@ -78,6 +79,7 @@ export function TrackRow({ track, contextIds, showArtist = true, playlistId, reo
   const currentId = useMobileStore((s) => currentTrackId(s.queue));
   const isPlaying = useMobileStore((s) => s.isPlaying);
   const liked = useMobileStore((s) => s.likes.includes(track.id));
+  const playCount = useMobileStore((s) => s.playCounts[track.id] ?? 0);
   const playTracks = useMobileStore((s) => s.playTracks);
   const toggleLike = useMobileStore((s) => s.toggleLike);
   const setActionTrack = useMobileStore((s) => s.setActionTrack);
@@ -120,6 +122,15 @@ export function TrackRow({ track, contextIds, showArtist = true, playlistId, reo
             </span>
           )}
           <span className="m-track-title">{track.title}</span>
+          <span
+            className={cn('m-track-plays', playCount > 0 && 'has-plays')}
+            title={playCount > 0 ? `Прослушано ${formatTimes(playCount)}` : 'Ещё не прослушан'}
+            aria-label={`Прослушиваний: ${playCount}`}
+            data-testid="m-track-plays"
+          >
+            <Icon name="play" size={9} />
+            {playCount}
+          </span>
         </span>
         {showArtist && (
           <span className="m-track-artist">
@@ -287,7 +298,8 @@ const TABS: Array<{ id: MobileTab; label: string; icon: IconName }> = [
   { id: 'library', label: 'Музыка', icon: 'library' },
   { id: 'search', label: 'Поиск', icon: 'search' },
   { id: 'playlists', label: 'Плейлисты', icon: 'queue' },
-  { id: 'liked', label: 'Любимые', icon: 'heart' }
+  { id: 'liked', label: 'Любимые', icon: 'heart' },
+  { id: 'stats', label: 'Топ', icon: 'stats' }
 ];
 
 export function TabBar() {
