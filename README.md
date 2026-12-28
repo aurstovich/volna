@@ -11,7 +11,7 @@
 
 | Windows 10/11 x64 | Android 13+ (прототип) |
 | --- | --- |
-| **[⬇ Скачать установщик 1.1.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Setup-1.1.0.exe)** | **[⬇ Скачать APK 1.2.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Android-1.2.0.apk)** |
+| **[⬇ Скачать установщик 1.1.1](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Setup-1.1.1.exe)** | **[⬇ Скачать APK 1.3.0](https://github.com/aurstovich/volna-releases/releases/latest/download/Volna-Android-1.3.0.apk)** |
 
 Установщики вынесены в отдельный репозиторий без исходного кода: **[страница загрузки](https://aurstovich.github.io/volna-releases/)** · [aurstovich/volna-releases](https://github.com/aurstovich/volna-releases). Там же контрольные суммы SHA-256 и прошлые версии. Android-версия (прототип) лежит в ветке [`android`](https://github.com/aurstovich/volna/tree/android).
 
